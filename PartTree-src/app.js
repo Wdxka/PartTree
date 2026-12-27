@@ -261,7 +261,7 @@ function graph(){
  const html=rows.map((c,i)=>{
   const release=p.releases.find(r=>r.ref===c.id),approval=p.reviews.find(r=>r.ref===c.id&&r.status==='待审核');
   return `<button class="commit ${c.id===selected?'sel':''}" data-act="node" data-id="${esc(c.id)}"><span></span><div class="grow"><span class="ctitle ell" title="${esc(c.title)}">${esc(c.title)}</span>
-  <div class="tags"><span class="mono">${esc(c.id)}</span><span class="tag" style="--tag:${color(c.b)}">${icon(c.parents.length>1?'merge':'tree')}<span class="ell">${esc(branch(c.b).name)}</span></span>${release?tag('正式版','good','tag'):approval?tag('待审核','amber'):c.auto?tag('自动','gray'):''}</div></div>
+  <div class="tags"><span class="mono">${esc(c.id)}</span><span class="tag" style="--tag:${color(c.b)}">${icon(c.parents.length>1?'merge':'tree')}<span class="ell">${esc(branch(c.b).name)}</span></span>${c.engineering?tag(engineeringLabel(engineeringTypes,c.engineering.type),'gray'):''}${release?tag('正式版','good','tag'):approval?tag('待审核','amber'):c.auto?tag('自动','gray'):''}</div></div>
   <div class="by grow"><div class="ell" title="${esc(c.user)}">${esc(c.user)}</div><small>${fmt(c.time)}</small></div></button>`;
  }).join('');
  const old=$('list').scrollTop;
@@ -288,6 +288,10 @@ function fileIcon(path){
  return `<span class="ext" style="color:${kind==='ASM'?'#169880':kind==='PRT'?'#4383e3':'#b17a23'}">${esc(kind)}</span>`
 }
 const fact=(k,v)=>`<div class="fact"><span>${esc(k)}</span><span>${esc(v)}</span></div>`;
+const engineeringTypes=[['structure','结构改动'],['dimension','尺寸与公差'],['material','材料与表面'],['assembly','装配关系'],['drawing','工程图'],['process','工艺与制造'],['other','其他']];
+const engineeringImpacts=[['low','低'],['medium','中'],['high','高']];
+const engineeringChecks=[['pending','待验证'],['verified','已验证'],['na','不适用']];
+const engineeringLabel=(list,key)=>list.find(x=>x[0]===key)?.[1]||key||'未填写';
 function details(){
  const c=current(),p=proj(),b=branch(c.b),r=p.reviews.find(r=>r.ref===c.id),pub=p.releases.find(r=>r.ref===c.id);
  const foot=(p.demo?btn('demo','操作演练','demo'):btn('copy','取出副本','copy'))+
@@ -297,6 +301,7 @@ function details(){
  <h2>${esc(c.title)}</h2><small>${esc(c.user)}　·　${new Date(c.time).toLocaleString('zh-CN',{hour12:false})}</small>
  ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+btn('nasShare','共享此版本到 NAS','nas','small link')}
  ${fact('来源版本',c.parents.join(' + ')||'初始快照')}${fact('文件总量',c.count+' 个　·　'+size(c.bytes))}
+ ${c.engineering?`<div class="engineering-detail"><b>工程变更</b><div class="row wrap">${tag(engineeringLabel(engineeringTypes,c.engineering.type),'','check')}${tag('影响 '+engineeringLabel(engineeringImpacts,c.engineering.impact),c.engineering.impact==='high'?'amber':'gray')}${tag(engineeringLabel(engineeringChecks,c.engineering.verification),c.engineering.verification==='verified'?'good':'amber')}</div></div>`:''}
  ${!p.demo&&b.path?fact('工作目录',b.path)+btn('folder','打开目录','file','link small',b.id):''}
  ${r?.reason?'<div class="note">驳回理由　'+esc(r.reason)+'</div>':''}
  <div class="divider"></div><div class="row between"><h4>本次变更 · ${c.changes.length}</h4>${btn('file','全部文件','right','link small')}</div>
@@ -325,7 +330,7 @@ function reviewPage(){
  const p=proj(), main=branch('main');
  const rows=p.reviews.slice().reverse().map(r=>{
   const c=byId(r.ref);
-  return `<div class="review"><div class="grow"><div class="row">${tag(r.status,r.status==='待审核'?'amber':r.status==='已合入'?'good':'gray')}<span class="mono muted">${esc(c.id)} → ${esc(r.base)}</span></div><h3>${esc(c.title)}</h3><small>${esc(branch(c.b).name)}　·　${esc(c.user)}　·　${fmt(r.time)}</small>${r.reason?'<small>驳回理由　'+esc(r.reason)+'</small>':''}</div>
+  return `<div class="review"><div class="grow"><div class="row">${tag(r.status,r.status==='待审核'?'amber':r.status==='已合入'?'good':'gray')}<span class="mono muted">${esc(c.id)} → ${esc(r.base)}</span>${c.engineering?tag(engineeringLabel(engineeringTypes,c.engineering.type),'gray'):''}</div><h3>${esc(c.title)}</h3><small>${esc(branch(c.b).name)}　·　${esc(c.user)}　·　${fmt(r.time)}</small>${c.engineering?'<small>影响 '+esc(engineeringLabel(engineeringImpacts,c.engineering.impact))+'　·　'+esc(engineeringLabel(engineeringChecks,c.engineering.verification))+'</small>':''}${r.reason?'<small>驳回理由　'+esc(r.reason)+'</small>':''}</div>
  <div class="row wrap">${btn('show','详情','','small',c.id)}${r.status==='待审核'?btn('reject','驳回','','small danger',r.id)+btn('approve','审核合入','merge','small primary',r.id):''}</div></div>`
  }).join('');
  $('page').innerHTML=topBar('本地模拟项目负责人   ·   当前主线 '+main.head,btn('release','发布正式版','tag','primary'))+
@@ -400,15 +405,20 @@ async function beginCommit(){
  if(ref&&ref!==last)diff=await wait('正在核对上次手动提交以来的变化…',()=>rpc('capture',{token:b.token,key:ref.key}));
  if(!p.demo&&!diff.changes.length){toast('与上一手动版本相同，未重复提交。');return}
  draft={...diff,b:b.id};
+ const typeOptions=engineeringTypes.map(x=>`<option value="${x[0]}">${x[1]}</option>`).join('');
+ const impactOptions=engineeringImpacts.map(x=>`<option value="${x[0]}" ${x[0]==='medium'?'selected':''}>${x[1]}</option>`).join('');
+ const checkOptions=engineeringChecks.map(x=>`<option value="${x[0]}" ${x[0]==='pending'?'selected':''}>${x[1]}</option>`).join('');
  modal('提交版本',`<div class="row">${tag(b.name,'','tree')}<span class="hint">${p.demo?'演示提交 · 不读取实际文件':esc(b.path)}</span></div>`+
  field('修改说明','<textarea id="title" rows="3" maxlength="240" placeholder="说明本次修改内容"></textarea>')+
+ `<div class="row wrap"><div class="grow">${field('变更类型',`<select id="changeType">${typeOptions}</select>`)}</div><div class="grow">${field('影响等级',`<select id="changeImpact">${impactOptions}</select>`)}</div><div class="grow">${field('验证状态',`<select id="changeVerification">${checkOptions}</select>`)}</div></div>`+
  `<div class="note" style="max-height:170px;overflow:auto"><b>${diff.changes.length} 个文件变更</b>${diff.changes.map(x=>'<div>'+esc(x.op)+'　'+esc(x.p)+'</div>').join('')}</div><p class="hint">提交当前快照。提交后不会直接改变主线。</p>`,
  btn('cancel','取消')+btn('onlyCommit','仅提交')+btn('sendCommit','提交并申请合并','','primary'));
 }
 async function commitOK(apply){
  const title=required();
  if(draft.b!==work().id)throw Error('工作分支已改变，请重新提交。');
- const c=addCommit(draft,title,false,apply);await persist();closeModal();resetView();render();toast('已保存 '+c.id+(apply?'，已提交审核':''))
+ const engineering={type:$('changeType')?.value||'other',impact:$('changeImpact')?.value||'medium',verification:$('changeVerification')?.value||'pending'};
+ const c=addCommit({...draft,engineering},title,false,apply);await persist();closeModal();resetView();render();toast('已保存 '+c.id+(apply?'，已提交审核':''))
 }
 async function newBranch(){
  const name=required(),p=proj(),c=current();

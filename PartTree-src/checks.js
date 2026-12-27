@@ -118,7 +118,8 @@
   await rpc('mutate');await until(()=>proj().commits.length===2&&!watching);
   await preferences();test(proj().commits.length===2&&current().changes.length===1,'实际轮询自动版本与差异清单（5 秒）');
   await screen('local');
-  await action('commit');$('title').value='确认孔位';await action('sendCommit');
+  await action('commit');$('title').value='确认孔位';$('changeType').value='dimension';$('changeImpact').value='high';$('changeVerification').value='verified';await action('sendCommit');
+  test(proj().commits.at(-1).engineering.type==='dimension'&&proj().commits.at(-1).engineering.impact==='high'&&proj().commits.at(-1).engineering.verification==='verified','提交保存变更类型、影响等级和验证状态');
   const first=proj().reviews[0].id;
   await action('new');$('title').value='试装分支';await action('newOK');closeModal();
   test(work().path.includes('copies')&&work().head==='S02','新分支建立独立工作副本');
