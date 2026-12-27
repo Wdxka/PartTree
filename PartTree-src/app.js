@@ -25,6 +25,7 @@ const tag=(s,c='',i='')=>`<span class="tag ${c}">${icon(i)}<span class="ell">${e
 const field=(title,s)=>`<label class="field"><span>${esc(title)}</span>${s}</label>`;
 const empty=s=>`<div class="empty">${esc(s)}</div>`;
 const now=()=>new Date().toISOString(), uid=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint32Array(4)),x=>x.toString(16).padStart(8,'0')).join('');
+const stableCollabId=name=>{let h=2166136261;for(const ch of String(name||'项目')){h^=ch.charCodeAt(0);h=Math.imul(h,16777619)}return 'p-'+(h>>>0).toString(16)};
 const fmt=t=>new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(t)).replace('/','-');
 const size=n=>n<1024?n+' B':n>=1048576?(n/1048576).toFixed(2)+' MB':Math.max(1,Math.round(n/1024))+' KB';
 const colors=['#367bec','#119784','#9762d4','#d8872e','#d1577a','#347eaa'];
@@ -147,7 +148,8 @@ async function persist(){
  finally{saving=false}
 }
 function collabEnabled(){return !!env?.nas&&!proj()?.demo}
-function collabPayload(){const p=proj(),main=p?.branches?.find(x=>x.id==='main');return p&&{project:p.id,name:p.name,owner:ownerOf(p),head:main?.head||'',revision:p.collabRevision||0,tasks:JSON.stringify(p.tasks??null),reviews:JSON.stringify(p.reviews||[])}}
+function collabKey(p){if(!p)return '';if(!p.collabId)p.collabId=stableCollabId(p.name);return p.collabId}
+function collabPayload(){const p=proj(),main=p?.branches?.find(x=>x.id==='main');return p&&{project:collabKey(p),name:p.name,owner:ownerOf(p),head:main?.head||'',revision:p.collabRevision||0,tasks:JSON.stringify(p.tasks??null),reviews:JSON.stringify(p.reviews||[])}}
 async function publishCollab(){
  if(!collabEnabled())return null;const x=collabPayload();
  const result=await rpc('collabSave',{...x});
@@ -165,11 +167,11 @@ function applyCollab(remote){
  p.collabRevision=rev;p.collabUpdatedBy=remote.updatedBy||'';p.collabUpdatedAt=remote.updatedAt||'';p.collabQueued=!!remote.queued;p.collabError=remote.error||'';saved=JSON.stringify(db);return true;
 }
 async function syncCollabRead(){
- if(!collabEnabled())return false;try{const remote=await rpc('collabRead',{project:proj().id});const changed=applyCollab(remote);if(changed&&page==='tasks')render();return changed}catch(e){const p=proj();if(p)p.collabError=e.message;return false}
+ if(!collabEnabled())return false;try{const remote=await rpc('collabRead',{project:collabKey(proj())});const changed=applyCollab(remote);if(changed&&page==='tasks')render();return changed}catch(e){const p=proj();if(p)p.collabError=e.message;return false}
 }
 async function collabTick(){
  if(!collabEnabled()||collabBusy||Date.now()-collabLast<25000)return;collabLast=Date.now();
- try{await rpc('collabFlush',{project:proj().id});await syncCollabRead()}catch(e){const p=proj();if(p)p.collabError=e.message}
+ try{await rpc('collabFlush',{project:collabKey(proj())});await syncCollabRead()}catch(e){const p=proj();if(p)p.collabError=e.message}
 }
 window.taskVersions=()=>proj().commits.slice().reverse().map(c=>({id:c.id,title:c.title}));
 window.openTaskVersion=id=>{if(byId(id))run(()=>action('show',id))};
@@ -502,7 +504,7 @@ async function importOK(){
  closeModal();
  await wait('正在校验文件并建立初始快照…',async()=>{
   const data=await rpc('capture',{token:a.token,key:''});
-  const p={id:uid(),name,auto,demo:false,owner:env.user,codePattern:'',work:'a',codes:[],branches:[{id:'main',name:'主线',head:'R01'},{...a,name:'个人设计',id:'a',head:'R01',base:'R01'}],commits:[{...data,id:'R01',title:'导入初始装配与零件',user:env.user,time:now(),b:'main',parents:[]}],reviews:[],releases:[]};
+  const p={id:uid(),collabId:stableCollabId(name),name,auto,demo:false,owner:env.user,codePattern:'',work:'a',codes:[],branches:[{id:'main',name:'主线',head:'R01'},{...a,name:'个人设计',id:'a',head:'R01',base:'R01'}],commits:[{...data,id:'R01',title:'导入初始装配与零件',user:env.user,time:now(),b:'main',parents:[]}],reviews:[],releases:[]};
   codeChanges(p,data.changes);db.projects.push(p);await activate(p.id);toast('已保存初始版本，收录 '+data.count+' 个文件。')
  })
 }
@@ -620,6 +622,7 @@ function settings(){
  <label id="confirmOwner" class="row" hidden><input type="checkbox" id="ownerChange">确认更换本机负责人并记录交接</label>
  ${p.ownerHistory?.length?'<details><summary>查看 '+p.ownerHistory.length+' 次交接</summary>'+p.ownerHistory.slice().reverse().map(e=>'<div>'+esc(fmt(e.time)+' · '+e.actor+' 将 '+e.previous+' 改为 '+e.owner)+'</div>').join('')+'</details>':''}</div>`}
  ${field('自定义编码正则','<input type="text" id="codePattern" maxlength="160" spellcheck="false" placeholder="留空表示不限制，例如 ^PT-[0-9]{2}-[0-9]{3}$">')}
+ ${!p.demo?'<div class="hint">多人协作项目标识　<span class="mono">'+esc(collabKey(p))+'</span>　同一项目的成员应使用相同项目名称。需要区分同名项目时请分开存放。</div>':''}
  <label class="row"><input id="tray" type="checkbox" ${db.tray?'checked':''}>关闭窗口时最小化到托盘</label>
  <div class="row between"><h3>外观</h3>${btn('skinIn','导入 JSON','','link small')}${btn('skinOut','导出 JSON','','link small')}</div>
  <div class="row">${['工程蓝','松石绿','石墨橙'].map((x,i)=>btn('preset',x,'','small grow',i)).join('')}</div>
