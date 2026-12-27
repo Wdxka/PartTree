@@ -287,6 +287,7 @@ function fileIcon(path){
  const kind=path.split('.').at(-1).toUpperCase().slice(-3);
  return `<span class="ext" style="color:${kind==='ASM'?'#169880':kind==='PRT'?'#4383e3':'#b17a23'}">${esc(kind)}</span>`
 }
+const cadKind=path=>{const ext=path.split('.').at(-1)?.toLowerCase();return ext==='sldprt'?'part':ext==='sldasm'?'assembly':ext==='slddrw'?'drawing':'other'};
 const fact=(k,v)=>`<div class="fact"><span>${esc(k)}</span><span>${esc(v)}</span></div>`;
 const engineeringTypes=[['structure','结构改动'],['dimension','尺寸与公差'],['material','材料与表面'],['assembly','装配关系'],['drawing','工程图'],['process','工艺与制造'],['other','其他']];
 const engineeringImpacts=[['low','低'],['medium','中'],['high','高']];
@@ -312,19 +313,19 @@ function details(){
 async function filesPage(v){
  const p=proj(),c=current();
  $('page').innerHTML=topBar(c.id+'  /  '+c.title,btn('tree','返回历史','tree')+(p.demo?'':btn('copy','取出副本','copy','primary')))+
- `<div class="pane timeline grow"><div class="toolbar"><div class="find">${icon('search')}<input type="search" id="findFile" placeholder="查找文件或编码"></div><div class="grow"></div><small>${c.count} 个文件　·　${size(c.bytes)}</small></div><div class="scroll" id="fileRows">${empty('正在读取清单…')}</div></div>`;
+ `<div class="pane timeline grow"><div class="toolbar"><div class="find">${icon('search')}<input type="search" id="findFile" placeholder="查找文件或编码"></div><select id="fileTypeFilter" aria-label="文件类型"><option value="">全部类型</option><option value="part">零件</option><option value="assembly">装配体</option><option value="drawing">工程图</option></select><div class="grow"></div><small>${c.count} 个文件　·　${size(c.bytes)}</small></div><div class="scroll" id="fileRows">${empty('正在读取清单…')}</div></div>`;
  const entries=p.demo?p.files:await rpc('files',refOf(c));
  if(v!==versionOfView)return;
  const codes=new Map(p.codes.map(x=>[x.p,x]));
  codeFiles=entries.map(f=>({...f,...codes.get(f.p)}));
  const draw=()=>{
-  const q=$('findFile').value.toLowerCase();
+  const q=$('findFile').value.toLowerCase(),kind=$('fileTypeFilter').value;
   $('fileRows').innerHTML=`<table class="table"><thead><tr><th>文件 / 相对路径</th><th>自定义编码</th><th>大小</th><th>操作</th></tr></thead><tbody>${codeFiles.map((f,i)=>{
-   if(![f.p,f.id,f.code].join(' ').toLowerCase().includes(q))return '';
+   if((kind&&cadKind(f.p)!==kind)||![f.p,f.id,f.code].join(' ').toLowerCase().includes(q))return '';
    return `<tr><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${btn('code',f.code||'设置编码','','link',i)}</td><td style="white-space:nowrap">${size(f.size)}</td><td>${btn('focus','文件历史','tree','small',i)}</td></tr>`
   }).join('')}</tbody></table>`;
  };
- $('findFile').oninput=draw;draw()
+ $('findFile').oninput=draw;$('fileTypeFilter').onchange=draw;draw()
 }
 function reviewPage(){
  const p=proj(), main=branch('main');

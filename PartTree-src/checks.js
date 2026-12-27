@@ -71,6 +71,7 @@
   test($('dialog').textContent.includes('工程门禁提示')&&$('dialog').textContent.includes('本节点文件'),'工程摘要弹窗可查看门禁信息');
   closeModal();
   await action('file');await until(()=>$('fileRows')?.querySelector('td'));test(codeFiles.length===7,'文件清单');
+  $('fileTypeFilter').value='assembly';$('fileTypeFilter').dispatchEvent(new Event('change'));test($('fileRows').textContent.includes('终端总装.SLDASM')&&!$('fileRows').textContent.includes('上壳.SLDPRT'),'按零件、装配体和工程图筛选文件');$('fileTypeFilter').value='';$('fileTypeFilter').dispatchEvent(new Event('change'));
   await action('code','0');$('title').value=codeFiles[1].code;
   let denied=false;try{await action('codeOK')}catch(e){denied=e.message.includes('相同编码')}
   test(denied,'项目内重复编码拦截');closeModal();
