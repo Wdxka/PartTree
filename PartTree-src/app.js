@@ -289,6 +289,8 @@ function fileIcon(path){
 }
 const cadKind=path=>{const ext=path.split('.').at(-1)?.toLowerCase();return ext==='sldprt'?'part':ext==='sldasm'?'assembly':ext==='slddrw'?'drawing':'other'};
 const baseName=path=>path.split(/[\\/]/).at(-1).toLowerCase();
+const stemName=path=>baseName(path).replace(/\.(sldprt|sldasm|slddrw)$/i,'');
+function cadPeers(entries,file){const stem=stemName(file.p);return entries.filter(x=>x!==file&&stemName(x.p)===stem&&cadKind(x.p)!==cadKind(file.p));}
 function relatedProjects(owner,file){
  const name=baseName(file.p),code=(file.code||'').trim().toUpperCase();
  return db.projects.filter(p=>p!==owner&&!p.demo&&(p.codes||[]).some(x=>(code&&x.code&&x.code.trim().toUpperCase()===code)||baseName(x.p)===name));
@@ -329,10 +331,10 @@ async function filesPage(v){
  codeFiles=entries.map(f=>({...f,...codes.get(f.p)}));
  const draw=()=>{
   const q=$('findFile').value.toLowerCase(),kind=$('fileTypeFilter').value;
-  $('fileRows').innerHTML=`<table class="table"><thead><tr><th>文件 / 相对路径</th><th>自定义编码</th><th>关联项目</th><th>大小</th><th>操作</th></tr></thead><tbody>${codeFiles.map((f,i)=>{
+  $('fileRows').innerHTML=`<table class="table"><thead><tr><th>文件 / 相对路径</th><th>自定义编码</th><th>关联项目</th><th>关联 CAD</th><th>大小</th><th>操作</th></tr></thead><tbody>${codeFiles.map((f,i)=>{
    if((kind&&cadKind(f.p)!==kind)||![f.p,f.id,f.code].join(' ').toLowerCase().includes(q))return '';
-   const related=relatedProjects(p,f),decision=p.sharedDecisions?.[f.id||f.p];
-   return `<tr><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${btn('code',f.code||'设置编码','','link',i)}</td><td>${related.length?btn('sharedImpact',decision?.mode==='clone'?'待另存为新件':related.length+' 个关联项目','clock','small amber',i):tag('本项目','gray')}</td><td style="white-space:nowrap">${size(f.size)}</td><td>${btn('focus','文件历史','tree','small',i)}</td></tr>`
+   const related=relatedProjects(p,f),decision=p.sharedDecisions?.[f.id||f.p],peers=cadPeers(codeFiles,f);
+   return `<tr><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${btn('code',f.code||'设置编码','','link',i)}</td><td>${related.length?btn('sharedImpact',decision?.mode==='clone'?'待另存为新件':related.length+' 个关联项目','clock','small amber',i):tag('本项目','gray')}</td><td>${peers.length?btn('cadLinks',peers.length+' 个关联文件','merge','small',i):tag('未发现','gray')}</td><td style="white-space:nowrap">${size(f.size)}</td><td>${btn('focus','文件历史','tree','small',i)}</td></tr>`
   }).join('')}</tbody></table>`;
  };
  $('findFile').oninput=draw;$('fileTypeFilter').onchange=draw;draw()
@@ -572,6 +574,11 @@ async function action(a,id){
  }
  case 'sharedClone':{
   const f=codeFiles[actionId];rememberSharedDecision(f,'clone');await persist();closeModal();render();toast('已标记另存为新件，请从版本详情取出副本后再修改。');break;
+ }
+ case 'cadLinks':{
+  const f=codeFiles[id],peers=cadPeers(codeFiles,f);
+  modal('关联 CAD 文件核对',`<b>${esc(f.p)}</b><p class="hint">以下文件与当前文件使用相同名称主体，可能属于同一零件的装配体或工程图配套文件。请在 SolidWorks 中确认实际引用路径。</p><div class="stack">${peers.map(x=>`<div class="option"><div class="grow"><b>${esc(x.p)}</b><small>${esc(cadKind(x.p)==='drawing'?'工程图':cadKind(x.p)==='assembly'?'装配体':'零件')}</small></div>${fileIcon(x.p)}</div>`).join('')}</div><div class="note">PartTree 保留文件名和引用关系，不会自动改写 SolidWorks 外部引用。</div>`,btn('cancel','完成','','primary'));
+  break;
  }
  case 'new':modal('从 '+c.id+' 新建分支',field('分支名称','<input type="text" id="title" maxlength="36" placeholder="例如：上壳方案 B">')+`<p class="hint">${p.demo?'从选定的示例节点分出一条新分支。':'请选择原工作目录以外的位置。软件将在其中新建文件夹，把选中版本取为独立工作副本。'} 创建成功后，自动切换工作分支。</p>`,confirmButtons('newOK',p.demo?'创建分支':'选择存放位置'));break;
  case 'newOK':await newBranch();break;
