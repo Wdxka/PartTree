@@ -394,6 +394,13 @@ namespace PartTree {
                 int index=Number(msg,"release",-1);
                 return await Disk(()=>DeliveryPack.Create(store,gitVault,project,index,version,key,dest));
             }
+            if(cmd=="resolveFiles") {
+                string dest=Program.Testing?Path.Combine(Program.Home,"copies"):Pick(false);
+                if(dest==null)return null;
+                if(Program.Testing)Directory.CreateDirectory(dest);
+                return await Disk(()=>Resolution.Create(store,gitVault,project,version,Str(msg,"main"),
+                    Str(msg,"ancestor"),Str(msg,"review"),Str(msg,"choices"),dest));
+            }
             if (cmd=="copy") {
                 string dest = Program.Testing ? Path.Combine(Program.Home,"copies") : Pick(false);
                 if (dest==null) return null;
@@ -441,6 +448,12 @@ namespace PartTree {
                     Directory.CreateDirectory(dir);
                     File.WriteAllText(Path.Combine(dir,"manifest.json"),"{\"id\":\"demo-board\",\"name\":\"测试看板\",\"version\":\"1.0.0\",\"entry\":\"index.html\",\"description\":\"隔离模块测试\"}",Program.Utf);
                     File.WriteAllText(Path.Combine(dir,"index.html"),"<!doctype html><meta charset='utf-8'><h1>隔离模块</h1><p>模块页面在沙箱中运行。</p><script>document.body.dataset.module='ok'</script>",Program.Utf);
+                    return true;
+                }
+                if (cmd=="peerChange") {
+                    var dir=store.Folder(token);
+                    if(dir!=Path.Combine(Program.Home,"关联测试项目"))throw new IOException();
+                    File.WriteAllText(Path.Combine(dir,"测试.SLDASM"),"changed assembly");
                     return true;
                 }
                 if (cmd=="resave") {

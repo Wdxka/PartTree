@@ -207,6 +207,11 @@ namespace PartTree {
                     throw new IOException("已处理的审核记录不能改写。");
                 if(r.status=="已驳回"){
                     if(String.IsNullOrWhiteSpace(r.reason)||String.IsNullOrWhiteSpace(r.taskId))throw new IOException("驳回需要理由和修改待办。");
+                } else if(r.status=="已替代"){
+                    var resolution=additions.SingleOrDefault(c=>c.b=="main"&&c.id==r.result&&c.parents.Length==2);
+                    if(resolution==null||!old.commits.Any(c=>c.id==resolution.parents[1]&&c.b!="main"&&
+                        c.parents.Length==2&&c.parents[1]==prev.@ref))
+                        throw new IOException("原申请与整理版本的来源不一致。");
                 } else if(r.status!="已合入"||!additions.Any(c=>c.b=="main"&&c.id==r.result&&c.parents.Length==2&&c.parents[1]==r.@ref))
                     throw new IOException("审核结果与合入节点不一致。");
             }
@@ -364,10 +369,16 @@ namespace PartTree {
         }
         // Compare file identities in three complete snapshots. Git can find the
         // common ancestor, but it must never attempt text merges on CAD data.
+        public sealed class Difference {
+            public string path,kind,originalHash,mainHash,reviewHash;
+        }
         public sealed class Comparison {
             public string ancestor,main,version;
             public int conflicts,mainOnly;
-            public List<object> rows;
+            public List<Difference> rows;
+        }
+        static bool SameFile(Store.Entry x,Store.Entry y){
+            return x==null?y==null:y!=null&&x.h==y.h&&x.p==y.p;
         }
         public Comparison Compare(string project,string version) {
             var state=Parse(store.Load());
@@ -378,25 +389,26 @@ namespace PartTree {
             var main=p.branches.Single(x=>x.id=="main").head;
             var baseId=GitRunner.Oid(git.Run(dir,"merge-base "+GitRunner.Oid(ids[main])+" "+GitRunner.Oid(ids[version])));
             var ancestor=p.commits.Single(c=>ids[c.id]==baseId).id;
-            var cache=new Dictionary<string,Map>();
+            var cache=new Dictionary<string,Dictionary<string,Store.Entry>>();
             foreach (var id in new[]{ancestor,main,version}.Distinct()) {
                 var record=p.commits.Single(c=>c.id==id);
-                cache.Add(id,ReadFiles(dir,ids[id],record.key).ToDictionary(e=>e.p,e=>e.h,StringComparer.OrdinalIgnoreCase));
+                cache.Add(id,ReadFiles(dir,ids[id],record.key).ToDictionary(e=>e.p,StringComparer.OrdinalIgnoreCase));
             }
             var original=cache[ancestor]; var left=cache[main]; var right=cache[version];
-            var rows=new List<object>();
+            var rows=new List<Difference>();
             int conflicts=0, mainOnly=0;
             foreach(var path in original.Keys.Concat(left.Keys).Concat(right.Keys).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x=>x)) {
-                string o,l,r;
+                Store.Entry o,l,r;
                 original.TryGetValue(path,out o);
                 left.TryGetValue(path,out l);
                 right.TryGetValue(path,out r);
-                if(l==r)continue;
+                if(SameFile(l,r))continue;
                 string kind;
-                if(l!=o && r!=o){kind="双方改动";conflicts++;}
-                else if(r==o){kind="仅主线";mainOnly++;}
+                if(!SameFile(l,o)&&!SameFile(r,o)){kind="双方改动";conflicts++;}
+                else if(SameFile(r,o)){kind="仅主线";mainOnly++;}
                 else kind=r==null?"送审移除":o==null?"送审新增":"送审修改";
-                rows.Add(new { path, kind });
+                rows.Add(new Difference { path=path,kind=kind,originalHash=o==null?null:o.h,
+                    mainHash=l==null?null:l.h,reviewHash=r==null?null:r.h });
             }
             return new Comparison { ancestor=ancestor, main=main, version=version, rows=rows, conflicts=conflicts, mainOnly=mainOnly };
         }

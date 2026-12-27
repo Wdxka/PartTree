@@ -318,7 +318,35 @@
   test(current().sharedChecks[0].mode==='separate'&&current().sharedChecks[0].projects[0]===peerProject&&current().key!==oldKey,'手动版本保存真实共用件决策和最新快照');
   await action('check');await action('approve',proj().reviews.at(-1).id);
   test($('dialog').textContent.includes('1 个双方改动')&&$('dialog').textContent.includes('上壳.SLDPRT')&&!$('dialog').querySelector('[data-act=approveOK]')&&branch('main').head==='R02','Git 共同版本识别同一零件两种改动，保护主线');
-  await screen('conflict');closeModal();
+  await screen('conflict');await action('resolve');
+  const staleVersion=resolutionDraft.version,stalePath=work().path,originalBranch=work().id,oldReview=resolutionDraft.review;
+  test(!$('side-0').value&&$('pickCount').textContent.includes('1 项待选择'),'双方都改过的零件必须明确选择，没有默认覆盖');
+  denied=false;try{await action('resolveCreate')}catch(e){denied=e.message.includes('请选择文件')}
+  test(denied&&work().id===originalBranch,'未选完时不创建工作副本');
+  $('side-0').value='manual';$('resolutionRows').onchange();await screen('resolution');
+  test(await deniedRpc('resolveFiles',{...resolutionDraft,main:'R01',choices:'{}'}),'再次校验人工整理的主线基准');
+  await action('resolveCreate');
+  test(branch('main').head==='R02'&&work().path!==stalePath&&work().resolution.reference&&work().resolution.reference!==work().path&&$('dialog').innerText.includes('送审对照目录'),'手工处理生成与原目录分离的工作副本和完整对照工程');
+  closeModal();
+  const workBefore=await rpc('capture',{token:work().token,key:byId('R02').key});
+  test(workBefore.key===byId('R02').key&&branch(originalBranch).head===staleVersion,'手工处理以主线文件起步，送审分支指向不变');
+  await rpc('diverge',{token:work().token});await action('commit');$('title').value='完成两侧设计人工整理';
+  denied=false;try{await action('sendCommit')}catch(e){denied=e.message.includes('人工整理核对')}
+  test(denied&&$('resolutionCheck'),'发起新审核前要求确认人工处理和装配核对');
+  $('resolutionCheck').checked=true;$('impact-0').value='shared';await action('sendCommit');
+  const repaired=current(),resolvedBranch=work();
+  test(repaired.parents.join(',')==='R02,'+staleVersion&&gitCache.get(proj().id).parents[repaired.id].length===2&&branch('main').head==='R02','重新送审保留两侧 Git 来源和文件取舍，未提前改动主线');
+  await action('check');await action('approve',proj().reviews.at(-1).id);
+  test($('closeSource')?.checked,'审核整理结果时允许关闭已替代的申请');
+  await action('approveOK');
+  test(branch('main').head==='R03'&&byId('R03').key===repaired.key&&resolvedBranch.base==='R03'&&proj().releases.length===1,'负责人复核合入，原正式版本保持独立');
+  await action('tree');await screen('resolved');
+  test(proj().reviews.find(x=>x.id===oldReview).status==='已替代'&&!proj().reviews.some(x=>x.status==='待审核')&&!proj().tasks?.tasks.length,'原申请自动关联整理结果，不留下多余待办');
+  await activate(peerProject);
+  await rpc('peerChange',{token:work().token});await action('commit');$('title').value='复核独立项目装配';
+  $('impact-0').value='separate';await action('sendCommit');await action('check');await action('reject',proj().reviews[0].id);
+  $('title').value='补充主装基准尺寸';await action('rejectOK');
+  test(proj().reviews[0].decidedBy===env.user&&proj().tasks.tasks.at(-1).assignee===env.user&&proj().tasks.tasks[0].reason==='补充主装基准尺寸','本机驳回形成指向原提交人的修改任务');
   const disk=JSON.parse((await rpc('init')).state);
   test(disk.projects[1].releases[0].ref==='R02'&&disk.projects[0].tasks.tasks.at(-1).reason==='复核上壳孔位','持久化回读与项目隔离');
   await activate('sample');await action('show','S07');await action('apply');await action('check');

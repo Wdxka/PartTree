@@ -264,6 +264,10 @@ function historyPage(){
  info.innerHTML='工作分支　'+btn('switchWork',work().name,'down','link branchName')+
     ' <span class="wide"> · '+p.branches.length+' 条分支</span> · '+p.commits.length+' 个版本';
  if(!p.demo)info.innerHTML+='　'+btn('folder','打开目录','file','link wide',p.work);
+ if(work().resolution&&!work().resolution.completed){
+  const button=document.querySelector('.engineering-strip .grow');
+  button.innerHTML=btn('resolutionInfo','待整理 '+work().resolution.version+' · 查看目录','merge','link small')
+ }
  $('query').oninput=e=>{query=e.target.value;graph()};
  $('branchFilter').onchange=e=>{filter=e.target.value;graph()};graph();
 }
@@ -364,6 +368,7 @@ function details(){
  ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+btn('nasShare','共享此版本到 NAS','nas','small link')}
  ${fact('来源版本',c.parents.join(' + ')||'初始快照')}${fact('文件总量',c.count+' 个　·　'+size(c.bytes))}
  ${c.engineering?`<div class="engineering-detail"><b>工程变更</b><div class="row wrap">${tag(engineeringLabel(engineeringTypes,c.engineering.type),'','check')}${tag('影响 '+engineeringLabel(engineeringImpacts,c.engineering.impact),c.engineering.impact==='high'?'amber':'gray')}${tag(engineeringLabel(engineeringChecks,c.engineering.verification),c.engineering.verification==='verified'?'good':'amber')}</div>${c.engineering.reason?'<small>变更原因　'+esc(c.engineering.reason)+'</small>':''}${c.engineering.scope?'<small>影响范围　'+esc(c.engineering.scope)+'</small>':''}${c.engineering.evidence?'<small>验证方法　'+esc(c.engineering.evidence)+'</small>':''}</div>`:''}
+ ${c.resolved?'<div class="engineering-detail"><b>人工整理 · '+esc(c.resolved.main)+' + '+esc(c.resolved.version)+'</b>'+Object.entries(c.resolved.choices).map(([file,v])=>'<small>'+esc(file+' · '+resolutionLabels[v])+'</small>').join('')+'</div>':''}
  ${c.sharedChecks?.length?'<div class="engineering-detail"><b>共用件处理记录</b>'+c.sharedChecks.map(x=>'<small>'+esc(x.file+' · '+impactLabels[x.mode]+' · '+x.names.join('、'))+'</small>').join('')+'</div>':''}
  ${!p.demo&&b.path?fact('工作目录',b.path)+btn('folder','打开目录','file','link small',b.id):''}
  ${r?.reason?'<div class="note">驳回理由　'+esc(r.reason)+'</div>':''}
@@ -400,7 +405,7 @@ function reviewPage(){
  const p=proj(), main=branch('main');
  const rows=p.reviews.slice().reverse().map(r=>{
   const c=byId(r.ref);
-  return `<div class="review"><div class="grow"><div class="row">${tag(r.status,r.status==='待审核'?'amber':r.status==='已合入'?'good':'gray')}<span class="mono muted">${esc(c.id)} → ${esc(r.base)}</span>${c.engineering?tag(engineeringLabel(engineeringTypes,c.engineering.type),'gray'):''}</div><h3>${esc(c.title)}</h3><small>${esc(branch(c.b).name)}　·　${esc(c.user)}　·　${fmt(r.time)}</small>${c.engineering?'<small>影响 '+esc(engineeringLabel(engineeringImpacts,c.engineering.impact))+'　·　'+esc(engineeringLabel(engineeringChecks,c.engineering.verification))+'</small>':''}${r.decidedBy?'<small>审核人　'+esc(r.decidedBy)+' · '+esc(fmt(r.decidedAt))+'</small>':''}${r.reason?'<small>驳回理由　'+esc(r.reason)+'</small>':''}</div>
+  return `<div class="review"><div class="grow"><div class="row">${tag(r.status,r.status==='待审核'?'amber':r.status==='已合入'?'good':'gray')}<span class="mono muted">${esc(c.id)} → ${esc(r.base)}</span>${c.engineering?tag(engineeringLabel(engineeringTypes,c.engineering.type),'gray'):''}</div><h3>${esc(c.title)}</h3><small>${esc(branch(c.b).name)}　·　${esc(c.user)}　·　${fmt(r.time)}</small>${c.engineering?'<small>影响 '+esc(engineeringLabel(engineeringImpacts,c.engineering.impact))+'　·　'+esc(engineeringLabel(engineeringChecks,c.engineering.verification))+'</small>':''}${r.result?'<small>'+(r.status==='已替代'?'整理后合入':'合入节点')+'　'+esc(r.result)+'</small>':''}${r.decidedBy?'<small>审核人　'+esc(r.decidedBy)+' · '+esc(fmt(r.decidedAt))+'</small>':''}${r.reason?'<small>驳回理由　'+esc(r.reason)+'</small>':''}</div>
  <div class="row wrap">${btn('meetingOpen','对比','meeting','small',c.id)+btn('show','详情','','small',c.id)}${r.status==='待审核'&&isOwner(p)?btn('reject','驳回','','small danger',r.id)+btn('approve','审核合入','merge','small primary',r.id):''}</div></div>`
  }).join('');
  $('page').innerHTML=topBar('负责人 '+ownerOf(p)+'   ·   当前主线 '+main.head,isOwner(p)?btn('release','发布正式版','tag','primary'):btn('settings','负责人设置','settings'))+
@@ -415,7 +420,9 @@ function codeChanges(p,changes){
 function nextId(main=false){
  const items=proj().commits.filter(c=>c.id.startsWith(main?'R':'S'));return (main?'R':'S')+String(Math.max(0,...items.map(c=>+c.id.slice(1)))+1).padStart(2,'0')
 }
-function addReview(c){proj().reviews.push({id:uid(),ref:c.id,base:c.base||branch(c.b).base,status:'待审核',time:now()})}
+function addReview(c){
+ if(c.auto||c.b==='main'||proj().reviews.some(r=>r.ref===c.id))throw Error('只能为未送审的手动分支版本发起申请。');
+ proj().reviews.push({id:uid(),ref:c.id,base:c.base||branch(c.b).base,status:'待审核',time:now()})}
 function addCommit(data,title,auto,apply){
  const p=proj(),b=work(),last=byId(b.head);
  const c={...data,base:b.base,id:nextId(),b:b.id,title,user:who(),parents:[last.id],time:now(),auto};
@@ -485,6 +492,10 @@ async function beginCommit(){
  `<details class="engineering-template"><summary>填写设计变更记录（推荐）</summary><div class="stack">${field('变更原因','<input type="text" id="changeReason" maxlength="180" placeholder="为什么要改，例如干涉、强度或客户要求">')}${field('影响范围','<input type="text" id="changeScope" maxlength="180" placeholder="涉及哪些零件、装配关系、工程图或工艺">')}${field('验证方法','<input type="text" id="changeEvidence" maxlength="180" placeholder="如何验证，例如装配试装、测量或评审记录">')}</div></details>`+
  '<div id="commitPreview"></div><p class="hint">确认时重新核对已保存到磁盘的文件。提交后主线保持原状。</p>',
  btn('cancel','取消')+btn('onlyCommit','仅提交')+btn('sendCommit','提交并申请合并','','primary'));
+ if(b.resolution&&!b.resolution.completed){
+  const r=b.resolution;
+  $('commitPreview').insertAdjacentHTML('beforebegin','<label class="note row"><input id="resolutionCheck" type="checkbox">已在 SolidWorks 核对 '+esc(r.main)+' 与 '+esc(r.version)+' 的文件取舍、手工修改和装配引用</label>')
+ }
  drawDraft()
 }
 const impactLabels={shared:'继续共用',clone:'计划另存为新件',separate:'同名或同编码，实际独立'};
@@ -507,12 +518,13 @@ async function commitOK(apply){
  if(!p.demo){
   const fresh=await wait('正在复核提交前的文件状态…',()=>rpc('capture',{token:b.token,key:byId(draft.base).key}));
   if(fresh.key!==draft.data.key){
-   draft.data=fresh;drawDraft();$('changeVerification').value='pending';
+   draft.data=fresh;drawDraft();$('changeVerification').value='pending';if($('resolutionCheck'))$('resolutionCheck').checked=false;
    $('commitPreview').scrollIntoView({block:'nearest'});
    throw Error(fresh.changes.length?'填写期间文件又发生变化。预览已更新，说明已保留，请重新核对后再提交。':'文件已恢复到基准版本，没有可提交的变更。')
   }
   if(!fresh.changes.length)throw Error('当前没有可提交的变更。')
  }
+ if($('resolutionCheck')&&!$('resolutionCheck').checked)throw Error('请在 SolidWorks 完成人工整理核对后勾选确认。');
  const sharedChecks=draft.impacts.map((x,i)=>{
   const el=$('impact-'+i),mode=el.value;
   if(!mode){el.focus();throw Error('请为可能跨项目使用的文件选择处理方式。')}
@@ -520,6 +532,11 @@ async function commitOK(apply){
  });
  const engineering={type:$('changeType')?.value||'other',impact:$('changeImpact')?.value||'medium',verification:$('changeVerification')?.value||'pending',reason:$('changeReason')?.value.trim()||'',scope:$('changeScope')?.value.trim()||'',evidence:$('changeEvidence')?.value.trim()||''};
  const c=addCommit({...draft.data,engineering,sharedChecks},title,false,apply);
+ if(b.resolution&&!b.resolution.completed){
+  c.parents.push(b.resolution.version);
+  c.resolved={main:b.resolution.main,version:b.resolution.version,choices:b.resolution.choices};
+  b.resolution.completed=c.id
+ }
  if(sharedChecks.length){
   p.sharedDecisions??={};const codes=new Map(p.codes.map(f=>[f.p,f.id]));
   for(const item of sharedChecks)p.sharedDecisions[codes.get(item.file)||item.file]={...item,time:c.time}
@@ -547,6 +564,10 @@ async function decide(approve){
   const id=nextId(true);
   p.commits.push({...c,id,b:'main',parents:[m.head,r.ref],time:now(),user:decisionUser(p),title:'合入 · '+c.title,auto:false});
   m.head=id;r.status='已合入';r.result=id;b.initialBase??=b.base;b.base=id;
+  if(c.resolved&&$('closeSource')?.checked){
+   const previous=p.reviews.find(x=>x.ref===c.resolved.version&&x.status==='待审核');
+   if(previous)Object.assign(previous,{status:'已替代',result:id,decidedBy:decisionUser(p),decidedAt:now()})
+  }
  }else{
   const reason=required();
   r.status='已驳回';r.reason=reason;
@@ -704,16 +725,22 @@ async function action(a,id){
   if(!p.demo){
    const d=await wait('Git 正在查找共同版本并比对文件…',()=>rpc('compare',refOf(ref)));
    const blocked=r.base!==d.main||d.mainOnly>0||d.conflicts>0;
+   resolutionDraft=blocked?{...d,project:p.id,review:r.id}:null;
+   const supersede=ref.resolved&&p.reviews.find(x=>x.ref===ref.resolved.version&&x.status==='待审核');
    const rows=d.rows.map(x=>`<div class="fileline diff-row" data-kind="${esc(x.kind)}">${fileIcon(x.path)}<span class="grow" style="overflow-wrap:anywhere">${esc(x.path)}</span>${tag(x.kind,['双方改动','仅主线'].includes(x.kind)?'amber':'gray')}</div>`).join('');
    modal('审核合入主线',`<h3>${esc(ref.title)}</h3><div class="note">共同版本 ${esc(d.ancestor)}　·　主线 ${esc(d.main)}　·　送审 ${esc(d.version)}</div>
     <div class="row wrap">${tag(d.rows.length+' 个文件有差异')}${tag(d.conflicts+' 个双方改动',d.conflicts?'amber':'good')}${tag(d.mainOnly+' 个仅主线改动',d.mainOnly?'amber':'good')}</div>
     <div class="row diff-filters">${btn('diffFilter','全部','','small chosen','all')}${btn('diffFilter','双方改动','','small','双方改动')}${btn('diffFilter','仅主线','','small','仅主线')}${btn('diffFilter','送审侧','','small','送审')}</div>
     <div style="max-height:26vh;overflow:auto" id="diffRows">${rows||empty('两个版本的文件内容相同')}</div>
+    ${!blocked&&supersede?`<label class="note row"><input type="checkbox" id="closeSource" checked>同时将原申请 ${esc(supersede.ref)} 标记为已替代，保留记录，不生成重复待办。</label>`:''}
     <p class="${blocked?'error':'hint'}">${blocked?'主线已变化或有待核对的修改，已停止合入。请从最新主线另开分支，手工整理后重新送审。':'合入后主线采用送审节点的全部文件，保留两个父版本。请在 SolidWorks 中核对装配关系。'}</p>`,
-    blocked?btn('cancel','返回'):confirmButtons('approveOK','确认合入'));break
+    blocked?btn('cancel','返回')+(d.rows.length?btn('resolve','人工整理','merge','primary'):''):confirmButtons('approveOK','确认合入'));break
   }
   modal('审核合入主线',`<h3>${esc(ref.title)}</h3><div class="note">${esc(ref.id)}　→　${esc(m.head)}　·　${ref.count} 个文件</div><p>采用送审节点的完整文件清单作为新主线。历史版本保留，不覆盖任何工作目录。请先核对文件差异。</p>`,confirmButtons('approveOK','确认合入'));break
  }
+ case 'resolve':requireOwner(p);return openResolution();
+ case 'resolveCreate':requireOwner(p);return makeResolution();
+ case 'resolutionInfo':return showResolution(work());
  case 'approveOK':await decide(true);break;
  case 'rejectOK':await decide(false);break;
  case 'diffFilter':{

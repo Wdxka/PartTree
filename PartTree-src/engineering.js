@@ -218,3 +218,59 @@ async function deliveryAction(a,id){
   `<div class="note">${esc(result.path)}</div><div><small>ZIP 的 SHA-256</small><div class="mono" id="deliveryHash">${esc(result.sha256)}</div></div>
   <p class="hint">请完整解压，在 SolidWorks 中复核装配体和工程图实际引用的文件。</p>`,btn('cancel','完成','','primary'))
 }
+
+// Resolve at file granularity. A feature-level combination is left to the CAD editor.
+let resolutionDraft=null;
+const resolutionLabels={main:'保留主线',source:'采用送审',manual:'在 SolidWorks 中手工处理'};
+function openResolution(){
+ const plan=resolutionDraft;
+ if(!plan||plan.project!==proj().id||plan.main!==branch('main').head)throw Error('主线有变化，请重新审核。');
+ const options=(item,i)=>{
+  const initial=item.kind==='双方改动'?'':item.kind==='仅主线'?'main':'source';
+  return `<select class="pick-side" id="side-${i}" aria-label="${esc(item.path)} 处理方式">
+   <option value="">请明确选择</option>${Object.entries(resolutionLabels).map(([v,t])=>`<option value="${v}" ${initial===v?'selected':''}>${esc(t)}${(v==='main'&&!item.mainHash)||(v==='source'&&!item.reviewHash)?'（移除文件）':''}</option>`).join('')}</select>`
+ };
+ const rows=plan.rows.map((x,i)=>`<div class="pick-row" data-both="${x.kind==='双方改动'}">
+  <div class="grow"><b>${esc(x.path)}</b>
+  <small>${esc(x.kind)} · 主线 ${esc(x.mainHash?.slice(0,8)||'无文件')} · 送审 ${esc(x.reviewHash?.slice(0,8)||'无文件')}</small></div>${options(x,i)}</div>`).join('');
+ modal('人工整理冲突',`<div class="row wrap">${tag('共同版本 '+plan.ancestor,'gray') }${tag('主线 '+plan.main)}${tag('送审 '+plan.version,'amber')}</div>
+  ${field('新工作分支名称',`<input id="resolutionName" type="text" maxlength="36" value="整理 ${esc(plan.version)} 到 ${esc(plan.main)}">`)}
+  <div class="row between wrap"><b id="pickCount"></b><label class="row"><input type="checkbox" id="pickBoth">仅看双方改动</label></div>
+  <div id="resolutionRows">${rows}</div>
+  <p class="hint">单方变更默认沿用改动侧。手工处理会以主线文件起步，主线已删除时使用送审文件，另取出完整送审目录供对照。在 SolidWorks 中逐件处理，核对引用后重新送审。</p>
+  <p class="note">在所选位置生成独立副本，原工作目录、历史版本与主线都保留。原申请仍需负责人处理。</p>`,btn('cancel','暂不处理')+btn('resolveCreate','选择位置并创建分支','tree','primary'));
+ const recount=()=>{
+  const picks=[...$('resolutionRows').querySelectorAll('select')],left=picks.filter(x=>!x.value).length;
+  $('pickCount').textContent=`共 ${picks.length} 项 · ${left} 项待选择 · ${picks.filter(x=>x.value==='manual').length} 项手工处理`;
+  for(const row of $('resolutionRows').children)row.hidden=$('pickBoth').checked&&row.dataset.both!=='true'
+ };
+ $('resolutionRows').onchange=$('pickBoth').onchange=recount;recount()
+}
+async function makeResolution(){
+ const plan=resolutionDraft,p=proj(),name=required('resolutionName');
+ if(!plan||plan.project!==p.id||plan.main!==branch('main').head)throw Error('版本信息已更新，请重新对比。');
+ if(p.branches.some(b=>b.name.toLowerCase()===name.toLowerCase()))throw Error('分支名称已存在。');
+ const choices=Object.create(null);
+ plan.rows.forEach((x,i)=>{
+  const picker=$('side-'+i);
+  if(!picker.value){$('pickBoth').checked=false;$('pickBoth').onchange();picker.focus();throw Error('请选择文件的处理方式。'+x.path)}
+  choices[x.path]=picker.value
+ });
+ const {project,main,version,ancestor,review}=plan;
+ const copy=await wait('正在核对 Git 快照并生成独立工作副本…',()=>rpc('resolveFiles',{project,main,version,ancestor,review,choices:JSON.stringify(choices)}));
+ if(!copy)return;
+ const id=uid(),resolution={main,version,ancestor,review,choices,reference:copy.reference};
+ p.branches.push({id,name,token:copy.token,path:copy.path,head:main,base:main,resolution});
+ p.work=id;
+ try{await persist()}catch(e){throw Error('分支未保存。副本已保留在 '+copy.path+'。'+e.message)}
+ resolutionDraft=null;closeModal();resetView();render();
+ showResolution(work())
+}
+function showResolution(b){
+ const r=b.resolution,manual=Object.keys(r.choices).filter(k=>r.choices[k]==='manual');
+ modal('整理工作副本',`<h3>${esc(b.name)} · ${esc(r.main)} + ${esc(r.version)}</h3>
+ <div class="note"><b>工作目录</b><br>${esc(b.path)}</div>
+ ${r.reference?'<div class="note"><b>送审对照目录</b><br>'+esc(r.reference)+'</div>':''}
+ ${manual.length?'<div class="stack"><b>需在 SolidWorks 手动处理</b>'+manual.map(k=>'<span>'+esc(k)+'</span>').join('')+'</div>':''}
+ <p class="hint">请在 SolidWorks 中确认实际引用位置。只在工作目录进行修改，核对完成后提交并重新申请合并。</p>`,btn('cancel','完成')+btn('folder','打开工作目录','file','primary',b.id))
+}

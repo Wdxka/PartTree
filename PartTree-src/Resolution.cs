@@ -1,0 +1,53 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Collections.Generic;
+
+namespace PartTree {
+    // Build an isolated working tree. Only hashes from the two pinned manifests
+    // may enter it. No CAD data, paths or version keys are accepted from the UI.
+    internal static class Resolution {
+        public static List<Store.Entry> Select(List<Store.Entry> main,List<Store.Entry> source,
+                List<GitVault.Difference> rows,Dictionary<string,string> choices) {
+            if(choices==null||choices.Count!=rows.Count)throw new IOException("请逐项确认文件取舍。");
+            var selected=main.ToDictionary(x=>x.p,StringComparer.OrdinalIgnoreCase);
+            var other=source.ToDictionary(x=>x.p,StringComparer.OrdinalIgnoreCase);
+            bool changed=false,manual=false;
+            foreach(var row in rows) {
+                string mode;
+                if(!choices.TryGetValue(row.path,out mode)||!(mode=="main"||mode=="source"||mode=="manual"))
+                    throw new IOException("存在未确认的文件。"+row.path);
+                if(mode=="manual")manual=true;
+                if(mode=="main"||(mode=="manual"&&selected.ContainsKey(row.path)))continue;
+                Store.Entry item;
+                if(other.TryGetValue(row.path,out item))selected[row.path]=item;
+                else selected.Remove(row.path);
+                changed=true;
+            }
+            if(!manual&&!changed)throw new IOException("所选内容与当前主线一致。无需创建副本，可返回审核并记录处理意见。");
+            if(selected.Count==0)throw new IOException("选取结果为空，请保留至少一个工程文件。");
+            var result=selected.Values.OrderBy(x=>x.p,StringComparer.OrdinalIgnoreCase).ToList();
+            NasStore.CheckFiles(result);
+            return result;
+        }
+        public static object Create(Store store,GitVault git,string project,string version,string main,string ancestor,
+                string review,string choicesJson,string dest) {
+            var state=Store.Json().Deserialize<GitVault.State>(store.Load());
+            var p=state.projects.Single(x=>x.id==project&&!x.demo);
+            if(!p.reviews.Any(x=>x.id==review&&x.@ref==version&&x.status=="待审核"))
+                throw new IOException("原送审记录已变化，请重新审核。");
+            var diff=git.Compare(project,version);
+            if(diff.main!=main||diff.ancestor!=ancestor)throw new IOException("主线或共同版本已变化，请重新对比。");
+            var choices=Store.Json().Deserialize<Dictionary<string,string>>(choicesJson);
+            var left=git.Files(project,main,p.commits.Single(x=>x.id==main).key);
+            var right=git.Files(project,version,p.commits.Single(x=>x.id==version).key);
+            var files=Select(left,right,diff.rows,choices);
+            var path=store.Restore(null,dest,files);
+            string reference="";
+            try {
+                if(choices.Values.Contains("manual"))reference=store.Restore(null,dest,right);
+                return new { path, reference, token=store.Register(path), count=files.Count };
+            } catch(Exception ex) { throw new IOException("未建立分支。请保留已取出的副本 "+path+"。"+ex.Message); }
+        }
+    }
+}

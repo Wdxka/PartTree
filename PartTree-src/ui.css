@@ -160,3 +160,10 @@ dialog .dhead .icon-btn{padding:4px}
 .preview-files{max-height:150px;overflow:auto}
 .impact-check{margin-top:12px;border-left:3px solid var(--amber);padding-left:12px}
 .impact-check h3{color:var(--amber)}
+dialog:has(#resolutionRows){width:min(740px,91vw)}
+#resolutionRows{max-height:34vh;overflow:auto;background:var(--sub);border:1px solid var(--line);border-radius:8px}
+.pick-row{display:flex;align-items:center;gap:12px;padding:12px;border-bottom:1px solid var(--line)}
+.pick-row:last-child{border-bottom:0}.pick-row small{display:block;line-height:1.7}
+.pick-row select{font-size:.93em;max-width:46%}
+.pick-row[data-both=true] b{color:var(--amber)}
+dialog[aria-busy=true] .actions{cursor:progress}
