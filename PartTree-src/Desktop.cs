@@ -108,7 +108,12 @@ namespace PartTree {
                     watchdog.Tick += delegate { Fail(new Exception("窗口测试超时。")); };
                     watchdog.Start();
                 }
-                var env = await CoreWebView2Environment.CreateAsync(null,Path.Combine(Program.Home,"view"));
+                // The isolated test runner can execute in a desktop session without a usable GPU.
+                // Keep normal users on the runtime defaults, while making self-test deterministic.
+                CoreWebView2EnvironmentOptions options = Program.Testing
+                    ? new CoreWebView2EnvironmentOptions("--disable-gpu --disable-gpu-sandbox --no-sandbox", null, null, false, null)
+                    : null;
+                var env = await CoreWebView2Environment.CreateAsync(null,Path.Combine(Program.Home,"view"),options);
                 web = new WebView2 { Dock=DockStyle.Fill, DefaultBackgroundColor=BackColor };
                 Controls.Add(web); web.BringToFront();
                 await web.EnsureCoreWebView2Async(env);
@@ -135,7 +140,11 @@ namespace PartTree {
                     };
                 }
                 c.WebMessageReceived += Message;
-                c.ProcessFailed += (s,e) => { if(e.ProcessFailedKind==CoreWebView2ProcessFailedKind.RenderProcessExited || e.ProcessFailedKind==CoreWebView2ProcessFailedKind.BrowserProcessExited) Fail(new Exception("界面进程已结束，请重启 PartTree。")); };
+                c.ProcessFailed += (s,e) => {
+                    TraceTest("process failed kind=" + e.ProcessFailedKind + " exit=" + e.ExitCode + " description=" + e.ProcessDescription);
+                    if(e.ProcessFailedKind==CoreWebView2ProcessFailedKind.RenderProcessExited || e.ProcessFailedKind==CoreWebView2ProcessFailedKind.BrowserProcessExited)
+                        Fail(new Exception("界面进程已结束，请重启 PartTree。 (" + e.ProcessFailedKind + ", exit=" + e.ExitCode + ")"));
+                };
                 if (!Program.Testing) StartTray();
                 poll.Tick += delegate { if(!working && !exiting) c.PostWebMessageAsJson("{\"tick\":true}"); };
                 var html = Program.Text("index.html")
