@@ -13,6 +13,7 @@ using Microsoft.Web.WebView2.Core;
 namespace PartTree {
     sealed class Desktop : Form {
         Store store;
+        NasCollab collab;
         readonly CadMonitor cadMonitor=new CadMonitor();
         SwProtection protection;
         readonly SwWorker swWorker=new SwWorker();
@@ -63,6 +64,7 @@ namespace PartTree {
                 Directory.CreateDirectory(share);
             }
             nas=new NasStore(share);
+            collab=new NasCollab(home,nas);
             outbox=new NasOutbox(home,account.UserId,store);
             ++nasGeneration;
             feedback=new FeedbackStore(home,account.UserId);
@@ -307,6 +309,7 @@ namespace PartTree {
             try {
                 return await Task.Run<object>(() => {
                     store=null;gitVault=null;nas=null;feedback=null;outbox=null;
+                    collab=null;
                     if(cmd=="signOut")account.SignOut();
                     else if(cmd=="signIn")account.SignIn(login,loginAttempt,browser);
                     else account.Resume(loginAttempt);
@@ -362,6 +365,20 @@ namespace PartTree {
             if ((authenticating||account.UserId<1||store==null||feedback==null) &&
                 !(Program.Testing&&(cmd=="screen"||cmd=="finish")))throw new IOException("请先登录 GitHub。");
             if(cmd.StartsWith("sw",StringComparison.Ordinal))return await SwCommand(cmd,msg);
+            if(cmd=="collabRead") {
+                if(collab==null)throw new IOException("请重新登录。");
+                return await Task.Run(()=>collab.Read(Str(msg,"project")));
+            }
+            if(cmd=="collabSave") {
+                if(collab==null)throw new IOException("请重新登录。");
+                long revision=0;long.TryParse(Str(msg,"revision"),out revision);
+                return await Task.Run(()=>collab.Save(Str(msg,"project"),Str(msg,"name"),Str(msg,"owner"),account.Login,
+                    Str(msg,"head"),Str(msg,"tasks"),Str(msg,"reviews"),revision));
+            }
+            if(cmd=="collabFlush") {
+                if(collab==null)throw new IOException("请重新登录。");
+                return await Task.Run(()=>collab.Flush(Str(msg,"project")));
+            }
             if (cmd=="init") return await Disk(()=>new { state=gitVault.Load(), user=account.Login, home=root, test=Program.Testing,
                 gitVersion=gitVault.Version, legacy=legacy!=null&&File.Exists(Path.Combine(legacy,"projects.json")), nas=nas.Root, nasGeneration=nasGeneration,
                 offline=account.Offline, feedbackRepo=FeedbackStore.Repo, appVersion=FeedbackStore.Version, modules=ModuleStore.List(Program.Home) });
@@ -405,6 +422,7 @@ namespace PartTree {
                 }); }
                 finally { changingAddress=false; }
                 nas=next; ++nasGeneration;
+                if(collab!=null)collab.SetNas(next);
                 networkBusy=false; networkBusyGeneration=-1;
                 return new { address=nas.Root, name=NasSettings.Name(nas.Root), generation=nasGeneration };
             }

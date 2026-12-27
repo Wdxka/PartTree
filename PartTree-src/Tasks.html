@@ -101,6 +101,7 @@ textarea{resize:vertical;min-height:74px}
   <div><h1>项目任务</h1><p class="project" id="project"></p></div>
   <div class="actions"><label for="member">模拟成员</label><select id="member"></select><button type="button" id="create" class="primary">＋ 新建任务</button></div>
 </header>
+<div class="note" id="collab" hidden></div>
 <div class="tools">
   <div class="switch" id="scopes" role="group" aria-label="任务范围"></div>
   <div class="switch" id="views" role="group" aria-label="任务视图"></div>
@@ -264,6 +265,7 @@ function labelledStage(parent, task) {
 }
 
 function render() {
+  renderCollab();
   const tasks = visibleTasks();
   for (const [target, current] of [["scopes", scope], ["views", view]]) {
     for (const control of byId(target).children) {
@@ -276,6 +278,16 @@ function render() {
   if (view === "board") renderBoard(results, tasks);
   if (view === "list") renderList(results, tasks);
   if (view === "plan") renderPlan(results, tasks);
+}
+
+function renderCollab() {
+  const box = byId("collab");
+  const state = window.parent.taskCollab?.();
+  if (!state?.enabled) { box.hidden = true; return; }
+  box.hidden = false;
+  const when = state.updatedAt ? new Date(state.updatedAt).toLocaleString("zh-CN", { hour12: false }) : "尚未同步";
+  const status = state.error ? "同步提醒：" + state.error : state.queued ? "已离线排队，联网后自动同步" : "已同步";
+  box.textContent = "NAS 协作状态 · " + status + " · 修订 " + (state.revision || 0) + " · " + (state.updatedBy || "暂无操作人") + " · " + when;
 }
 
 function renderInbox() {

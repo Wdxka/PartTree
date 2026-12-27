@@ -32,7 +32,7 @@ try {
         }
         if ($name -eq 'StoreChecks') { $files += 'CadMonitor.cs','SwFiles.cs' }
         if ($name -eq 'SwChecks') {
-            $files += 'SolidWorks2024.cs','SwWorker.cs','SwFiles.cs','SwProtection.cs','SwFixture.cs'
+            $files += 'SolidWorks2024.cs','SwWorker.cs','SwFiles.cs','SwProtection.cs','SwFixture.cs','NasCollab.cs'
         }
         if ($name -eq 'EngineeringChecks') {
             $options += '/r:System.IO.Compression.dll'

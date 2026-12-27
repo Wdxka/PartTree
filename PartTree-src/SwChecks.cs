@@ -192,10 +192,26 @@ namespace PartTree {
             }
             Check(await worker.Run(g=>Thread.CurrentThread.GetApartmentState()==ApartmentState.STA),"STA");
         }
+        static void Collaboration(string dir) {
+            var share=Directory.CreateDirectory(Path.Combine(dir,"collaboration-share")).FullName;
+            var a=new NasCollab(Path.Combine(dir,"client-a"),new NasStore(share));
+            var b=new NasCollab(Path.Combine(dir,"client-b"),new NasStore(share));
+            var first=a.Save("P1","项目一","lead","alice","R01","{\"tasks\":[]}","[]",0);
+            Check(!first.queued&&first.revision==1,"collab initial atomic publish");
+            Check(b.Read("P1").revision==1,"collab second client reads state");
+            var next=a.Save("P1","项目一","lead","alice","R02","{\"tasks\":[1]}","[{\"id\":\"r1\",\"status\":\"待审核\"}]",1);
+            Check(!next.queued&&next.revision==2&&next.head=="R02","collab binds tasks and reviews to head");
+            var stale=b.Save("P1","项目一","lead","bob","R03","{\"tasks\":[2]}","[]",1);
+            Check(stale.queued&&stale.error.Contains("已被其他成员更新"),"collab rejects stale overwrite");
+            var latest=a.Read("P1");Check(latest.revision==2&&latest.tasks.Contains("1"),"collab keeps remote state after conflict");
+            var offline=new NasCollab(Path.Combine(dir,"client-c"),new NasStore(""));
+            Check(offline.Save("P1","项目一","lead","carol","R04","{\"tasks\":[]}","[]",0).queued,"collab queues offline edit");
+        }
         public static int Main() {
             try {
                 string dir=Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"sw-test-"+Guid.NewGuid().ToString("N"))).FullName;
                 Test(dir).GetAwaiter().GetResult();
+                Collaboration(dir);
                 Console.WriteLine("PASS "+passed+" SolidWorks protection checks with a synthetic session");
                 return 0;
             } catch(Exception ex) {Console.Error.WriteLine(ex);return 1;}

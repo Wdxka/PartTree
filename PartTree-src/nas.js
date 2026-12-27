@@ -164,7 +164,7 @@ async function nasAction(a,id){
  if(a==='nasAddressSave'){
   const address=$('nasAddressInput')?.value||'';
   const changed=await rpc('nasSet',{address});
-  env.nas=changed.address;nasView.generation=changed.generation;nasView.loading=false;nasView.last='';nasView.error='';nasView.rows=[];nasView.rejected=0;nasView.query='';nasView.draft=null;nasView.request++;
+  env.nas=changed.address;const currentProject=proj();if(currentProject){currentProject.collabRevision=0;currentProject.collabReviews=[];currentProject.collabQueued=false;currentProject.collabError=''};nasView.generation=changed.generation;nasView.loading=false;nasView.last='';nasView.error='';nasView.rows=[];nasView.rejected=0;nasView.query='';nasView.draft=null;nasView.request++;if(currentProject&&!currentProject.demo)syncCollabRead();
   closeModal();render();toast('已保存共享地址，其他地址的待传版本将暂停。');return;
  }
  if(nasView.loading||nasView.sending)throw Error('正在访问 NAS，请稍候。');

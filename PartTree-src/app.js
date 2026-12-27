@@ -29,7 +29,7 @@ const fmt=t=>new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour
 const size=n=>n<1024?n+' B':n>=1048576?(n/1048576).toFixed(2)+' MB':Math.max(1,Math.round(n/1024))+' KB';
 const colors=['#367bec','#119784','#9762d4','#d8872e','#d1577a','#347eaa'];
 const presets=['#225cba','#0f776c','#f2a654'].map((accent,i)=>({format:'PartTree.Skin.1',accent,background:['#e5edf7','#d7ebe5','#202935'][i],mode:['light','light','dark'][i],font:[14,14,13][i],density:['standard','relaxed','compact'][i]}));
-let db, env, page='tree',selected='',filter='',focusFile='',query='',bookmarkOnly=false,err='',lastTime='',seq=0,pending=new Map(),busy=false,toastTimer,versionOfView=0,codeFiles=[],watching=false;
+let db, env, page='tree',selected='',filter='',focusFile='',query='',bookmarkOnly=false,err='',lastTime='',seq=0,pending=new Map(),busy=false,toastTimer,versionOfView=0,codeFiles=[],watching=false,collabBusy=false,collabDirty=false,collabLast=0;
 const rpc=(cmd,data={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});window.chrome.webview.postMessage({...data,cmd,id})});
 window.chrome.webview.addEventListener('message',e=>{
  if(e.data.swState){receiveSw(e.data.swState);return}
@@ -39,7 +39,7 @@ window.chrome.webview.addEventListener('message',e=>{
   if(db&&!document.body.classList.contains('locked')&&!busy&&!saving&&!$('dialog').open){
    if(!watching)run(async()=>{
     if(proj()?.auto&&!proj().demo)await scan(true);
-    if(env&&!$('dialog').open)await serviceNas()
+    if(env&&!$('dialog').open){await serviceNas();await collabTick()}
    })
   }
   return
@@ -138,7 +138,7 @@ async function persist(){
  saving=true;
  const value=JSON.stringify(db);
  try{
-  db.git=await rpc('save',{value});saved=JSON.stringify(db);
+  db.git=await rpc('save',{value});saved=JSON.stringify(db);queueCollabPublish();
   const p=proj(),log=gitCache.get(p.id);
   if(!p.demo&&(!log||Object.keys(log.parents).length!==p.commits.length||Object.keys(log.refs).length!==p.branches.length+p.releases.length)){
    try{await loadLog(p)}catch(e){err=e.message;warn(e)}
@@ -146,10 +146,36 @@ async function persist(){
  }catch(e){if(saved)db=JSON.parse(saved);throw Error('保存失败。'+e.message)}
  finally{saving=false}
 }
+function collabEnabled(){return !!env?.nas&&!proj()?.demo}
+function collabPayload(){const p=proj(),main=p?.branches?.find(x=>x.id==='main');return p&&{project:p.id,name:p.name,owner:ownerOf(p),head:main?.head||'',revision:p.collabRevision||0,tasks:JSON.stringify(p.tasks??null),reviews:JSON.stringify(p.reviews||[])}}
+async function publishCollab(){
+ if(!collabEnabled())return null;const x=collabPayload();
+ const result=await rpc('collabSave',{...x});
+ const p=proj();if(p&&result){if(Number.isFinite(result.revision))p.collabRevision=result.revision;p.collabUpdatedBy=result.updatedBy||env.user;p.collabUpdatedAt=result.updatedAt||now();p.collabQueued=!!result.queued;p.collabError=result.error||''}
+ return result;
+}
+function queueCollabPublish(){
+ if(!collabEnabled())return;collabDirty=true;if(collabBusy)return;collabBusy=true;
+ (async()=>{try{while(collabDirty){collabDirty=false;try{await publishCollab()}catch(e){const p=proj();if(p)p.collabError=e.message}}}finally{collabBusy=false}})();
+}
+function applyCollab(remote){
+ if(!remote||!remote.revision)return false;const p=proj();if(!p||p.demo)return false;
+ const rev=Number(remote.revision)||0;if(rev<(p.collabRevision||0))return false;
+ try{if(remote.tasks&&remote.tasks!=='null'&&rev>(p.collabRevision||0))p.tasks=JSON.parse(remote.tasks);p.collabReviews=remote.reviews?JSON.parse(remote.reviews):[];}catch(e){p.collabError='NAS 协作数据格式无效。';return false}
+ p.collabRevision=rev;p.collabUpdatedBy=remote.updatedBy||'';p.collabUpdatedAt=remote.updatedAt||'';p.collabQueued=!!remote.queued;p.collabError=remote.error||'';saved=JSON.stringify(db);return true;
+}
+async function syncCollabRead(){
+ if(!collabEnabled())return false;try{const remote=await rpc('collabRead',{project:proj().id});const changed=applyCollab(remote);if(changed&&page==='tasks')render();return changed}catch(e){const p=proj();if(p)p.collabError=e.message;return false}
+}
+async function collabTick(){
+ if(!collabEnabled()||collabBusy||Date.now()-collabLast<25000)return;collabLast=Date.now();
+ try{await rpc('collabFlush',{project:proj().id});await syncCollabRead()}catch(e){const p=proj();if(p)p.collabError=e.message}
+}
 window.taskVersions=()=>proj().commits.slice().reverse().map(c=>({id:c.id,title:c.title}));
 window.openTaskVersion=id=>{if(byId(id))run(()=>action('show',id))};
 window.readTasks=()=>proj().tasks?structuredClone(proj().tasks):null;
 window.saveTasks=async data=>{proj().tasks=structuredClone(data);await persist();return true};
+window.taskCollab=()=>{const p=proj();return {enabled:collabEnabled(),revision:p?.collabRevision||0,updatedBy:p?.collabUpdatedBy||'',updatedAt:p?.collabUpdatedAt||'',queued:!!p?.collabQueued,error:p?.collabError||''}};
 window.isDemo=()=>!!proj().demo;window.projectName=()=>proj().name;
 function skin(s){
  const dark=s.mode==='dark'||(s.mode==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);
@@ -408,13 +434,14 @@ async function filesPage(v){
  $('findFile').oninput=draw;$('fileTypeFilter').onchange=draw;draw()
 }
 function reviewPage(){
- const p=proj(), main=branch('main');
+ const p=proj(), main=branch('main'),shared=(p.collabReviews||[]).filter(x=>!p.reviews.some(y=>y.id===x.id));
  const rows=p.reviews.slice().reverse().map(r=>{
   const c=byId(r.ref);
   return `<div class="review"><div class="grow"><div class="row">${tag(r.status,r.status==='待审核'?'amber':r.status==='已合入'?'good':'gray')}<span class="mono muted">${esc(c.id)} → ${esc(r.base)}</span>${c.engineering?tag(engineeringLabel(engineeringTypes,c.engineering.type),'gray'):''}</div><h3>${esc(c.title)}</h3><small>${esc(branch(c.b).name)}　·　${esc(c.user)}　·　${fmt(r.time)}</small>${c.engineering?'<small>影响 '+esc(engineeringLabel(engineeringImpacts,c.engineering.impact))+'　·　'+esc(engineeringLabel(engineeringChecks,c.engineering.verification))+'</small>':''}${r.result?'<small>'+(r.status==='已替代'?'整理后合入':'合入节点')+'　'+esc(r.result)+'</small>':''}${r.decidedBy?'<small>审核人　'+esc(r.decidedBy)+' · '+esc(fmt(r.decidedAt))+'</small>':''}${r.reason?'<small>驳回理由　'+esc(r.reason)+'</small>':''}</div>
  <div class="row wrap">${btn('meetingOpen','对比','meeting','small',c.id)+btn('show','详情','','small',c.id)}${r.status==='待审核'&&isOwner(p)?btn('reject','驳回','','small danger',r.id)+btn('approve','审核合入','merge','small primary',r.id):''}</div></div>`
  }).join('');
- $('page').innerHTML=topBar('负责人 '+ownerOf(p)+'   ·   当前主线 '+main.head,isOwner(p)?btn('release','发布正式版','tag','primary'):btn('settings','负责人设置','settings'))+
+ const sharedNote=shared.length?'<div class="note"><b>NAS 协作审核记录</b><div class="stack">'+shared.map(x=>'<div class="row"><span class="grow">'+esc(x.ref||'未知版本')+'　'+esc(x.status||'未知状态')+'</span><small>'+esc(x.decidedBy||'待处理')+'</small></div>').join('')+'</div><small>这些记录来自其他客户端。请先在「NAS 共享」取出对应版本，再在本机项目中继续审核。</small></div>':'';
+ $('page').innerHTML=topBar('负责人 '+ownerOf(p)+'   ·   当前主线 '+main.head,isOwner(p)?btn('release','发布正式版','tag','primary'):btn('settings','负责人设置','settings'))+sharedNote+
   (!isOwner(p)?'<div class="note">此存档仅供设计和送审。请从版本详情选择共享，让负责人在其项目中核对后合入、发布。</div>':'')+
  '<h3>合并申请</h3><div class="pane" style="flex:none">'+(rows||empty('暂无申请。可从分支的手动提交节点申请合并。'))+'</div><h3>正式版本</h3><div class="pane" style="flex:none">'+
  (p.releases.slice().reverse().map(releaseRow).join('')||empty('暂无正式版，合入主线后可单独发布。'))+'</div>';
@@ -784,6 +811,7 @@ async function enterWorkspace(){
  await preferences();resetView();
  await run(()=>queueCall('nasQueue'));
  if(!proj().demo){try{await loadLog(proj())}catch(e){err=e.message;warn(e)}}
+ if(!proj().demo)await syncCollabRead();
  render();document.body.classList.remove('locked');$('gate').replaceChildren();
  beginFeedbackSync()
 }
