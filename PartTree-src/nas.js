@@ -1,5 +1,6 @@
 const nasView={loading:false,last:'',error:'',rows:[],rejected:0,query:'',draft:null,generation:0,request:0};
 const nasName=()=>{const p=String(env.nas||'').replace(/[\\/]+$/,'');const a=p.split(/[\\/]/);return a.at(-1)||'NAS 共享'};
+const nasSyncState=()=>!env.nas?['未配置','amber']:nasView.loading?['同步中','gray']:nasView.error?['离线缓存','amber']:['已连接','good'];
 function nasStatus(){
  const n=nasView;
  $('last').classList.toggle('alert',!!n.error);
@@ -44,11 +45,11 @@ function nasPage(){
    '<div class="pane padded stack"><h3>尚未配置 NAS</h3><p class="hint">请选择团队共享目录。连接使用当前 Windows 账户的访问权限。</p><div>'+btn('nasAddress','设置地址','nas','primary')+'</div></div>';
   return
  }
- const p=proj();
+ const p=proj(),sync=nasSyncState();
  $('page').innerHTML=topBar('本页每 '+db.interval+' 秒读取版本列表。仅在取出时下载文件。',btn('nasCheck','测试读写','check')+(p.demo?btn('tree','返回版本历史','tree','primary'):btn('nasShare','共享 '+current().id,'save','primary')))+
  `<div class="pane padded row between wrap">
- <div class="grow"><div class="row">${icon('nas')}<b>${esc(env.test?'隔离测试目录':nasName())}</b>${tag('Windows 共享','gray')}</div><p class="mono" style="margin-top:7px;overflow-wrap:anywhere">${esc(env.nas)}</p></div>
- <div class="row">${btn('nasAddress','更改地址','settings','small')}<small>${env.test?'仅本机测试':'使用当前 Windows 账户'}</small></div>
+ <div class="grow"><div class="row">${icon('nas')}<b>${esc(env.test?'隔离测试目录':nasName())}</b>${tag('Windows 共享','gray')}${tag(sync[0],sync[1])}</div><p class="mono" style="margin-top:7px;overflow-wrap:anywhere">${esc(env.nas)}</p><small>自动刷新每 ${db.interval} 秒，可点击右上角立即刷新。当前 Windows 账户用于访问共享目录。</small></div>
+ <div class="row">${btn('nasAddress','更改地址','settings','small')}<small>${env.test?'仅本机测试':'断网时保留上次缓存'}</small></div>
  </div>
  <div class="note" id="nasInfo" hidden></div>
  <div class="pane timeline grow"><div class="toolbar"><div class="find">${icon('search')}<input type="search" id="nasFind" placeholder="搜索项目、分支、版本或提交人" value="${esc(nasView.query)}"></div><div class="grow"></div><small id="nasCount"></small></div><div class="scroll" id="nasRows"></div></div>

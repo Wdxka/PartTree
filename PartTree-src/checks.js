@@ -152,6 +152,7 @@
   const gh=await rpc('githubInfo',{project:proj().id});test(gh.remote==='https://github.com/example/parttree.git','GitHub 仓库地址本机持久化');closeModal();
   await rpc('moduleFixture');env.modules=await rpc('modules');test(env.modules.length===1&&env.modules[0].id==='demo-board','扩展模块清单读取');render();await action('modules');test($('page').textContent.includes('测试看板'),'扩展模块页面显示');await action('moduleOpen','demo-board');await until(()=>$('page').querySelector('iframe'));test($('page').querySelector('iframe').getAttribute('sandbox')==='allow-scripts','扩展模块使用沙箱 iframe');await action('tree');
   await action('nas');await until(()=>!nasView.loading);
+  test($('page').textContent.includes('自动刷新每')&&$('page').textContent.includes('已连接'),'NAS 页面显示连接状态和自动刷新策略');
   const savedAddress=env.nas;env.nas='';await nasPage();
   test($('page').innerText.includes('尚未配置 NAS'),'未配置 NAS 时提示设置地址');
   env.nas=savedAddress;await nasPage();
