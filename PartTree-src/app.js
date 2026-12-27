@@ -1,6 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id), esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+ meeting:'M9 3H4v18h5M15 3h5v18h-5M12 2v20M7 8l-2 2 2 2M17 12l2 2-2 2',
  nas:'M3 3h18v7H3zM3 14h18v7H3zM6 6.5h1m3 0h1M6 17.5h1m3 0h1',
  tree:'M6 7v9a3 3 0 1 0 2 0M3 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M16 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0M19 9c0 6-12 2-12 7',
  box:'m12 2 9.5 5.4v10L12 23l-9.5-5.6v-10L12 2Zm0 11 9.5-5.6M12 13 2.5 7.4M12 13v9.5M7 5l9.5 5.4',
@@ -142,7 +143,7 @@ function skin(s){
 }
 async function preferences(){skin(db.skin);await rpc('prefs',{tray:db.tray?'yes':'no',interval:db.interval})}
 function resetView(){page='tree';filter=focusFile=query='';bookmarkOnly=false;selected=work().head;lastTime=err=''}
-const sections={tree:'版本历史',file:'项目文件',check:'审核与发布',tasks:'任务大厅',nas:'NAS 共享',modules:'扩展模块',demo:'操作演练'};
+const sections={tree:'版本历史',file:'项目文件',meeting:'设计评审',check:'审核与发布',tasks:'任务大厅',nas:'NAS 共享',modules:'扩展模块',demo:'操作演练'};
 function engineeringSummary(p){
  const main=branch('main'),pending=p.reviews.filter(r=>r.status==='待审核').length;
  const head=byId(work().head),headIndex=p.commits.findIndex(c=>c.id===head?.id);
@@ -172,7 +173,7 @@ function chromeUI(){
  const p=proj();
  $('switcher').innerHTML=`<button data-act="switch">${icon('box')}<div class="grow"><b class="ell">${esc(p.name)}</b><small>${p.demo?'示例项目':'本地项目'}</small></div>${icon('down')}</button>`;
  const n=p.reviews.filter(r=>r.status==='待审核').length;
- const nav=['tree','file','check','tasks','nas'];if(env.modules?.length)nav.push('modules');
+ const nav=['tree','file','meeting','check','tasks','nas'];if(env.modules?.length)nav.push('modules');
  $('nav').innerHTML=nav.map(k=>`<button class="${page===k?'active':''}" data-act="${k}">${icon(k==='modules'?'box':k)}${sections[k]}${k==='check'&&n?'<span class="badge">'+n+'</span>':''}</button>`).join('');
  document.querySelector('[data-act=demo]').innerHTML=icon('demo')+'操作演练';
  document.querySelector('[data-act=demo]').classList.toggle('active',page==='demo');
@@ -213,7 +214,7 @@ function render(){
   }
   f.srcdoc=content;return
  }
- if(page==='tree')historyPage();if(page==='file')run(()=>filesPage(v));if(page==='check')reviewPage();if(page==='nas')nasPage();if(page==='modules')modulesPage();
+ if(page==='meeting')meetingPage(v);if(page==='tree')historyPage();if(page==='file')run(()=>filesPage(v));if(page==='check')reviewPage();if(page==='nas')nasPage();if(page==='modules')modulesPage();
 }
 async function modulesPage(){
  const rows=env.modules||[];
@@ -320,7 +321,7 @@ function details(){
  const c=current(),p=proj(),b=branch(c.b),r=p.reviews.find(r=>r.ref===c.id),pub=p.releases.find(r=>r.ref===c.id);
  const foot=(p.demo?btn('demo','操作演练','demo'):btn('copy','取出副本','copy'))+btn('toggleBookmark',p.bookmarks?.includes(c.id)?'取消关键节点':'标为关键节点','tag','small')+
  (c.b==='main'?btn('check','审核与发布','tag','primary'):r?.status==='待审核'?btn('check','查看审核','check','primary'):!r&&!c.auto?btn('apply','申请合并','merge','primary'):btn('file','版本文件','file','primary'));
- $('detail').innerHTML=`<div class="dhead row between"><h3>版本详情</h3><span class="mono muted">${esc(c.id)}</span></div><div class="scroll padded">
+ $('detail').innerHTML=`<div class="dhead row between"><h3>版本详情</h3>${btn('meetingOpen','版本对比','meeting','link small',c.id)}<span class="mono muted">${esc(c.id)}</span></div><div class="scroll padded">
  <div class="row wrap">${tag(b.name,'','tree')}${r?tag(r.status,r.status==='已合入'?'good':'amber'):''}${pub?tag(pub.name,'good','tag'):''}</div>
  <h2>${esc(c.title)}</h2><small>${esc(c.user)}　·　${new Date(c.time).toLocaleString('zh-CN',{hour12:false})}</small>
  ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+btn('nasShare','共享此版本到 NAS','nas','small link')}
@@ -356,7 +357,7 @@ function reviewPage(){
  const rows=p.reviews.slice().reverse().map(r=>{
   const c=byId(r.ref);
   return `<div class="review"><div class="grow"><div class="row">${tag(r.status,r.status==='待审核'?'amber':r.status==='已合入'?'good':'gray')}<span class="mono muted">${esc(c.id)} → ${esc(r.base)}</span>${c.engineering?tag(engineeringLabel(engineeringTypes,c.engineering.type),'gray'):''}</div><h3>${esc(c.title)}</h3><small>${esc(branch(c.b).name)}　·　${esc(c.user)}　·　${fmt(r.time)}</small>${c.engineering?'<small>影响 '+esc(engineeringLabel(engineeringImpacts,c.engineering.impact))+'　·　'+esc(engineeringLabel(engineeringChecks,c.engineering.verification))+'</small>':''}${r.reason?'<small>驳回理由　'+esc(r.reason)+'</small>':''}</div>
- <div class="row wrap">${btn('show','详情','','small',c.id)}${r.status==='待审核'?btn('reject','驳回','','small danger',r.id)+btn('approve','审核合入','merge','small primary',r.id):''}</div></div>`
+ <div class="row wrap">${btn('meetingOpen','对比','meeting','small',c.id)+btn('show','详情','','small',c.id)}${r.status==='待审核'?btn('reject','驳回','','small danger',r.id)+btn('approve','审核合入','merge','small primary',r.id):''}</div></div>`
  }).join('');
  $('page').innerHTML=topBar(ownerOf(p)+'   ·   当前主线 '+main.head,btn('release','发布正式版','tag','primary'))+
  '<h3>合并申请</h3><div class="pane" style="flex:none">'+(rows||empty('暂无申请。可从分支的手动提交节点申请合并。'))+'</div><h3>正式版本</h3><div class="pane" style="flex:none">'+
@@ -469,8 +470,7 @@ async function decide(approve){
  }else{
   const reason=required();
   r.status='已驳回';r.reason=reason;
-  const d=p.tasks??={schema:1,nextId:1,tasks:[],swaps:[],seedDemo:!!p.demo};
-  d.tasks.push({id:d.seedDemo?'FIX-'+c.id:'T-'+String(d.nextId++).padStart(3,'0'),title:'修改 '+c.id+' · '+c.title,description:reason,reason,assignee:c.user==='设计师 B'?c.user:'设计师 A',creator:ownerOf(p),parentId:'',stage:'active',start:'',due:'',delivery:'',history:[{action:'合并驳回',actor:ownerOf(p),detail:reason,time:now()}]});
+  r.taskId=addFollowup(p,c,'修改 '+c.id+' · '+c.title,reason,p.demo?ownerOf(p):env.user,'合并驳回').id;
  }
  await persist();closeModal();render();toast(approve?'已合入 '+m.head+'，正式版需另行发布。':'已生成修改待办，见任务大厅。')
 }
@@ -505,7 +505,8 @@ async function action(a,id){
  if(!db||document.body.classList.contains('locked'))return;
  if(a==='account'||a==='signOut'||a.startsWith('feedback'))return communityAction(a,id);
  const p=proj(),c=current(),m=branch('main');
- if(Object.hasOwn(sections,a)){closeModal();if(a==='tree'){query=filter=focusFile=''}page=a;render();return}
+ if(Object.hasOwn(sections,a)){closeModal();if(a==='meeting')chooseMeeting();if(a==='tree'){query=filter=focusFile=''}page=a;render();return}
+ if(a.startsWith('meeting'))return meetingAction(a,id);
  if(a.startsWith('nas')||(page==='nas'&&a==='refresh'))return nasAction(a,id);
  switch(a){
  case 'cancel':closeModal();break;

@@ -106,6 +106,14 @@
    await until(()=>proj().tasks.swaps.some(r=>r.state===result));await delay(100);
    test(source().parentId==='T-001'&&source().rewardXp===xp&&source().assignee===(result==='accepted'?'设计师 B':'设计师 A'),result==='accepted'?'双方确认后交换，保留父任务与经验':'拒绝交换，保留原执行人');
   }
+  await action('meetingOpen','S08');await until(()=>meetingState.ready);
+  test(meetingState.left==='R13'&&meetingState.rows.length===3,'评审页对比主线与指定节点');
+  await screen('meeting');await action('meetingNote');$('minutesNote').value='试装前复核密封圈压缩量';$('meetingResult').value='需修改';
+  await action('meetingSave');await until(()=>meetingState.ready);
+  const noteItem=proj().minutes.at(-1);
+  test(noteItem.right==='S08'&&proj().tasks.tasks.some(t=>t.id===noteItem.taskId&&t.sourceRef==='S08'&&t.reason===noteItem.note),'需修改的会议结论关联版本并生成任务');
+  await action('meetingTask',noteItem.taskId);await until(()=>taskDoc()?.querySelector('dialog[open]')?.textContent.includes('密封圈压缩量'));
+  test(taskDoc().querySelector('dialog').textContent.includes(noteItem.taskId),'评审纪要直达任务详情');
   await action('demo');await until(()=>taskDoc()?.getElementById('rr-scene')?.childNodes.length>0);
   await screen('assembly');taskDoc().getElementById('demo-tab-branch').click();
   test(!taskDoc().getElementById('demo-branch').hidden,'装配预览与分支演练切换');
@@ -128,6 +136,13 @@
   await screen('local');
   await action('commit');$('title').value='确认孔位';$('changeType').value='dimension';$('changeImpact').value='high';$('changeVerification').value='verified';$('changeReason').value='修正上壳开孔与接口干涉';$('changeScope').value='上壳零件、总装和工程图';$('changeEvidence').value='装配试装并复核工程图';await action('sendCommit');
   test(proj().commits.at(-1).engineering.type==='dimension'&&proj().commits.at(-1).engineering.impact==='high'&&proj().commits.at(-1).engineering.verification==='verified'&&proj().commits.at(-1).engineering.reason.includes('干涉'),'提交保存变更类型、影响等级和设计变更记录');
+  await action('meeting');await until(()=>meetingState.ready);
+  test(meetingState.left==='R01'&&meetingState.right==='S02'&&meetingState.rows.length===1&&meetingState.rows[0].op==='修改','本机项目对比以 Git 文件清单为准');
+  $('reviewKind').value='assembly';$('reviewKind').dispatchEvent(new Event('input'));
+  test(!$('meetingDiff').querySelector('tr')&&$('diffTotal').textContent.includes('0 / 1'),'评审页筛选与计数联动');
+  await action('meetingSwap');await until(()=>meetingState.ready);
+  test(meetingState.right==='R01'&&meetingState.rows[0].before.h!==meetingState.rows[0].after.h,'基准与评审版本互换并重新比对');
+  await action('tree');
   const first=proj().reviews[0].id;
   await action('new');$('title').value='试装分支';await action('newOK');closeModal();
   test(work().path.includes('copies')&&work().head==='S02','新分支建立独立工作副本');

@@ -29,7 +29,7 @@ namespace PartTree {
         EventWaitHandle wake;
         RegisteredWaitHandle wait;
         readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 30000 };
-        readonly System.Windows.Forms.Timer watchdog = new System.Windows.Forms.Timer { Interval = 55000 };
+        readonly System.Windows.Forms.Timer watchdog = new System.Windows.Forms.Timer { Interval = 150000 };
         void TraceTest(string message) {
             if(Program.Testing) File.AppendAllText(Path.Combine(Program.Home,"trace.txt"),DateTime.Now.ToString("HH:mm:ss.fff")+" "+message+"\r\n",Program.Utf);
         }
@@ -108,12 +108,7 @@ namespace PartTree {
                     watchdog.Tick += delegate { Fail(new Exception("窗口测试超时。")); };
                     watchdog.Start();
                 }
-                // The isolated test runner can execute in a desktop session without a usable GPU.
-                // Keep normal users on the runtime defaults, while making self-test deterministic.
-                CoreWebView2EnvironmentOptions options = Program.Testing
-                    ? new CoreWebView2EnvironmentOptions("--disable-gpu --disable-gpu-sandbox --no-sandbox", null, null, false, null)
-                    : null;
-                var env = await CoreWebView2Environment.CreateAsync(null,Path.Combine(Program.Home,"view"),options);
+                var env = await CoreWebView2Environment.CreateAsync(null,Path.Combine(Program.Home,"view"));
                 web = new WebView2 { Dock=DockStyle.Fill, DefaultBackgroundColor=BackColor };
                 Controls.Add(web); web.BringToFront();
                 await web.EnsureCoreWebView2Async(env);
@@ -149,7 +144,7 @@ namespace PartTree {
                 poll.Tick += delegate { if(!working && !exiting) c.PostWebMessageAsJson("{\"tick\":true}"); };
                 var html = Program.Text("index.html")
                     .Replace("/*styles*/",Program.Text("ui.css"))
-                    .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("nas.js"))
+                    .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("nas.js")+"\n"+Program.Text("engineering.js"))
                     .Replace("/*testing*/",Program.Testing ? Program.Text("checks.js") : "")
                     .Replace("__TASKS__",Convert.ToBase64String(Program.Resource("Tasks.html")))
                     .Replace("__DEMO__",Convert.ToBase64String(Program.Resource("Demo.html")));
