@@ -288,6 +288,14 @@ function fileIcon(path){
  return `<span class="ext" style="color:${kind==='ASM'?'#169880':kind==='PRT'?'#4383e3':'#b17a23'}">${esc(kind)}</span>`
 }
 const cadKind=path=>{const ext=path.split('.').at(-1)?.toLowerCase();return ext==='sldprt'?'part':ext==='sldasm'?'assembly':ext==='slddrw'?'drawing':'other'};
+const baseName=path=>path.split(/[\\/]/).at(-1).toLowerCase();
+function relatedProjects(owner,file){
+ const name=baseName(file.p),code=(file.code||'').trim().toUpperCase();
+ return db.projects.filter(p=>p!==owner&&!p.demo&&(p.codes||[]).some(x=>(code&&x.code&&x.code.trim().toUpperCase()===code)||baseName(x.p)===name));
+}
+function rememberSharedDecision(file,mode){
+ const p=proj();p.sharedDecisions??={};p.sharedDecisions[file.id||file.p]={mode,time:now(),file:file.p,projects:relatedProjects(p,file).map(x=>x.id)};
+}
 const fact=(k,v)=>`<div class="fact"><span>${esc(k)}</span><span>${esc(v)}</span></div>`;
 const engineeringTypes=[['structure','结构改动'],['dimension','尺寸与公差'],['material','材料与表面'],['assembly','装配关系'],['drawing','工程图'],['process','工艺与制造'],['other','其他']];
 const engineeringImpacts=[['low','低'],['medium','中'],['high','高']];
@@ -321,9 +329,10 @@ async function filesPage(v){
  codeFiles=entries.map(f=>({...f,...codes.get(f.p)}));
  const draw=()=>{
   const q=$('findFile').value.toLowerCase(),kind=$('fileTypeFilter').value;
-  $('fileRows').innerHTML=`<table class="table"><thead><tr><th>文件 / 相对路径</th><th>自定义编码</th><th>大小</th><th>操作</th></tr></thead><tbody>${codeFiles.map((f,i)=>{
+  $('fileRows').innerHTML=`<table class="table"><thead><tr><th>文件 / 相对路径</th><th>自定义编码</th><th>关联项目</th><th>大小</th><th>操作</th></tr></thead><tbody>${codeFiles.map((f,i)=>{
    if((kind&&cadKind(f.p)!==kind)||![f.p,f.id,f.code].join(' ').toLowerCase().includes(q))return '';
-   return `<tr><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${btn('code',f.code||'设置编码','','link',i)}</td><td style="white-space:nowrap">${size(f.size)}</td><td>${btn('focus','文件历史','tree','small',i)}</td></tr>`
+   const related=relatedProjects(p,f),decision=p.sharedDecisions?.[f.id||f.p];
+   return `<tr><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${btn('code',f.code||'设置编码','','link',i)}</td><td>${related.length?btn('sharedImpact',decision?.mode==='clone'?'待另存为新件':related.length+' 个关联项目','clock','small amber',i):tag('本项目','gray')}</td><td style="white-space:nowrap">${size(f.size)}</td><td>${btn('focus','文件历史','tree','small',i)}</td></tr>`
   }).join('')}</tbody></table>`;
  };
  $('findFile').oninput=draw;$('fileTypeFilter').onchange=draw;draw()
@@ -551,6 +560,18 @@ async function action(a,id){
   const value=$('title').value.trim(), f=codeFiles[actionId];
   if(value&&p.codes.some(x=>x.id!==f.id&&x.code.toUpperCase()===value.toUpperCase()))throw Error('项目中已有相同编码。');
   p.codes.find(x=>x.id===f.id).code=value;await persist();closeModal();render();break
+ }
+ case 'sharedImpact':{
+  const f=codeFiles[id],related=relatedProjects(p,f);actionId=id;
+  if(!related.length)throw Error('没有找到其他项目中的同编码或同名文件。');
+  modal('共用零件影响分析',`<b>${esc(f.p)}</b><p class="hint">这个文件可能同时用于以下项目。修改前先决定继续共用，或在当前项目另存为新件。</p><div class="stack">${related.map(x=>`<div class="option"><div class="grow"><b>${esc(x.name)}</b><small>${esc((x.codes||[]).find(c=>(f.code&&c.code===f.code)||baseName(c.p)===baseName(f.p))?.p||'已登记关联')}</small></div>${tag('可能受影响','amber','clock')}</div>`).join('')}</div>`,btn('sharedUse','继续共用','ok')+btn('sharedClone','标记另存为新件','copy')+btn('cancel','稍后'));
+  break;
+ }
+ case 'sharedUse':{
+  const f=codeFiles[actionId];rememberSharedDecision(f,'shared');await persist();closeModal();render();toast('已记录继续共用，修改会沿用当前零件编码。');break;
+ }
+ case 'sharedClone':{
+  const f=codeFiles[actionId];rememberSharedDecision(f,'clone');await persist();closeModal();render();toast('已标记另存为新件，请从版本详情取出副本后再修改。');break;
  }
  case 'new':modal('从 '+c.id+' 新建分支',field('分支名称','<input type="text" id="title" maxlength="36" placeholder="例如：上壳方案 B">')+`<p class="hint">${p.demo?'从选定的示例节点分出一条新分支。':'请选择原工作目录以外的位置。软件将在其中新建文件夹，把选中版本取为独立工作副本。'} 创建成功后，自动切换工作分支。</p>`,confirmButtons('newOK',p.demo?'创建分支':'选择存放位置'));break;
  case 'newOK':await newBranch();break;

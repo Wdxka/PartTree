@@ -72,6 +72,10 @@
   closeModal();
   await action('file');await until(()=>$('fileRows')?.querySelector('td'));test(codeFiles.length===7,'文件清单');
   $('fileTypeFilter').value='assembly';$('fileTypeFilter').dispatchEvent(new Event('change'));test($('fileRows').textContent.includes('终端总装.SLDASM')&&!$('fileRows').textContent.includes('上壳.SLDPRT'),'按零件、装配体和工程图筛选文件');$('fileTypeFilter').value='';$('fileTypeFilter').dispatchEvent(new Event('change'));
+  const owner=proj(),relatedFixture=structuredClone(owner);relatedFixture.id='related-fixture';relatedFixture.demo=false;relatedFixture.name='关联测试项目';relatedFixture.codes=[{p:'上壳.SLDPRT',id:'RELATED-1',code:codeFiles[1].code}];db.git['related-fixture']=structuredClone(db.git[owner.id]);db.projects.push(relatedFixture);
+  test(relatedProjects(owner,codeFiles[1]).some(x=>x.id==='related-fixture'),'识别同编码或同名零件的关联项目');
+  await action('sharedImpact',1);test($('dialog').textContent.includes('关联测试项目')&&$('dialog').textContent.includes('共用零件影响分析'),'修改前显示受影响项目并要求选择');
+  db.projects=db.projects.filter(x=>x!==relatedFixture);delete db.git['related-fixture'];await action('sharedClone');test(owner.sharedDecisions[codeFiles[1].id].mode==='clone','记录另存为新件的工程决策');
   await action('code','0');$('title').value=codeFiles[1].code;
   let denied=false;try{await action('codeOK')}catch(e){denied=e.message.includes('相同编码')}
   test(denied,'项目内重复编码拦截');closeModal();
