@@ -1,4 +1,5 @@
 'use strict';
+let loginTimer,loginCancelling=false;
 let syncTimer, backgroundSync=false, reportKey='', feedbackWorking=false;
 const githubMark='<svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .7A11.5 11.5 0 0 0 8.36 23.1c.58.11.79-.25.79-.55v-2.13c-3.21.7-3.89-1.36-3.89-1.36-.52-1.34-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.09 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.95.1-.75.4-1.25.73-1.54-2.57-.3-5.27-1.29-5.27-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .98-.31 3.17 1.18a11.1 11.1 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.64 1.59.24 2.76.12 3.05a4.5 4.5 0 0 1 1.19 3.1c0 4.41-2.71 5.39-5.29 5.68.42.36.78 1.06.78 2.14v3.15c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .7Z"/></svg>';
 function accountLabel(){
@@ -7,7 +8,7 @@ function accountLabel(){
  $('accountBtn').title='@'+env.user+' · 查看账号或退出登录'
 }
 function loginPage(name='',problem=''){
- clearInterval(syncTimer);
+ clearInterval(syncTimer);clearInterval(loginTimer);loginCancelling=false;
  document.body.classList.add('locked');closeModal();
  db=env=null;saved=query=filter=focusFile=selected=lastTime=err=reportKey=actionId='';versionOfView++;
  codeFiles=[];draft=picking=resolutionDraft=incoming=null;gitCache.clear();
@@ -31,28 +32,62 @@ function loginPage(name='',problem=''){
  <div class="signin"><h1>登录 PartTree</h1><p class="hint">使用 GitHub 账号记录版本和提交反馈。</p>
  ${field('GitHub 用户名','<input type="text" id="loginName" autocapitalize="off" autocomplete="username" maxlength="39" spellcheck="false" placeholder="输入你的 GitHub 用户名">')}
  <button class="ghButton" data-act="signIn">${githubMark} 使用 GitHub 登录</button>
- <p role="status" id="loginInfo" class="hint"></p>
+ <p role="status" aria-live="polite" id="loginInfo" class="hint"></p>
+ <div class="row between loginActions"><button data-act="browserLogin" class="link small">用浏览器重新授权</button><button data-act="cancelLogin" hidden>取消登录</button><button data-act="exit" class="link small">退出程序</button></div>
  <small>首次登录的账号会沿用这台电脑的旧项目。其他账号使用独立存档。</small>
- <button data-act="exit" class="link small">退出程序</button></div></div>`;
+ </div></div>`;
  const input=$('loginName');input.value=name;input.focus();
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&!busy)run(()=>loginGitHub())};
- loginInfo(problem||'授权由 Git Credential Manager 处理。请在系统浏览器中完成首次登录。',!!problem);
+ loginInfo(problem||'优先核验本机的 GitHub 授权。需要时会打开系统浏览器。',!!problem);
 }
-function loginInfo(s,bad=false){$('loginInfo').className=bad?'error':'hint';$('loginInfo').textContent=s}
+function loginInfo(s,bad=false){if(!$('loginInfo'))return;$('loginInfo').className=bad?'error':'hint';$('loginInfo').textContent=s}
+function loginProgress(stage,seconds=0){
+ clearInterval(loginTimer);
+ if(!$('loginInfo')||loginCancelling)return;
+ const label=({stored:'正在读取本机 GitHub 授权',browser:'请切换到浏览器完成 GitHub 授权。未弹出时可取消后重试',verify:'正在向 GitHub 核验账号',opening:'已验证身份，正在打开本机项目…',resume:'正在检查上次登录…'})[stage];
+ if(!label)return;
+ const cancel=$('gate').querySelector('[data-act=cancelLogin]');
+ if(cancel){cancel.hidden=stage==='opening';cancel.disabled=false}
+ const deadline=Date.now()+seconds*1000;
+ const tick=()=>{
+  const left=Math.max(0,Math.ceil((deadline-Date.now())/1000));
+  loginInfo(label+(seconds?(left?' · 还可等待 '+left+' 秒':' · 正在结束等待…'):''));
+  if(!left)clearInterval(loginTimer)
+ };
+ tick();if(seconds)loginTimer=setInterval(tick,1000)
+}
+async function cancelLogin(){
+ if(loginCancelling||!$('loginInfo'))return;
+ loginCancelling=true;clearInterval(loginTimer);
+ const cancel=$('gate').querySelector('[data-act=cancelLogin]');
+ if(cancel)cancel.disabled=true;
+ loginInfo('正在取消本次登录…');
+ try{if(!await rpc('cancelLogin'))loginInfo('登录步骤已结束，正在返回…')}
+ finally{loginCancelling=false}
+}
 async function startAccount(){
- const a=await rpc('resume');
- if(!a.user)return loginPage(a.remembered,a.remembered?'请重新登录 GitHub。':'');
- await enterWorkspace()
+ $('gate').innerHTML='<div class="loginPanel"><div class="signin" style="grid-column:1/-1"><h2>PartTree</h2><p id="loginInfo" role="status"></p><div class="row"><button data-act="cancelLogin">取消登录</button><button data-act="exit">退出程序</button></div></div></div>';
+ loginProgress('resume');
+ try{
+  const a=await rpc('resume');
+  if(!a.user)return loginPage(a.remembered,a.remembered?'请重新登录 GitHub。':'');
+  loginProgress('opening');await enterWorkspace()
+ }finally{clearInterval(loginTimer)}
 }
-async function loginGitHub(){
+async function loginGitHub(browser=false){
  const input=$('loginName');if(!input||busy)return;
  const name=input.value.trim().replace(/^@/,'');
  if(!name)return loginInfo('请填写 GitHub 用户名。',true);
- busy=true;input.disabled=true;const button=$('gate').querySelector('[data-act=signIn]');button.disabled=true;
- loginInfo('等待 GitHub 授权，请在浏览器中完成登录…');
- try{await rpc('signIn',{login:name});loginInfo('正在打开本机项目…');await enterWorkspace()}
+ busy=true;input.disabled=true;loginCancelling=false;
+ const button=$('gate').querySelector('[data-act=signIn]'),other=$('gate').querySelector('[data-act=browserLogin]'),cancel=$('gate').querySelector('[data-act=cancelLogin]');
+ button.disabled=true;other.hidden=true;
+ loginProgress(browser?'browser':'stored',browser?120:15);
+ try{await rpc('signIn',{login:name,browser:browser?'yes':'no'});loginProgress('opening');await enterWorkspace()}
  catch(e){loginInfo(e.message,true)}
- finally{busy=false;input.disabled=false;button.disabled=false}
+ finally{
+  clearInterval(loginTimer);busy=loginCancelling=false;input.disabled=button.disabled=other.hidden=false;cancel.hidden=true;
+  if(input.isConnected)input.focus()
+ }
 }
 const reportStates={draft:'草稿',queued:'待发送',failed:'未送达',unknown:'结果待确认',sent:'已提交'};
 const reportType=k=>k==='bug'?'报告问题':'功能建议';

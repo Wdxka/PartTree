@@ -7,6 +7,7 @@ using System.Linq;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 
 namespace PartTree {
     internal sealed class GitHubOfflineException : IOException {
@@ -14,6 +15,29 @@ namespace PartTree {
     }
     internal sealed class GitHubUnknownException : IOException {
         public GitHubUnknownException(string message) : base(message) {}
+    }
+
+    // One operation, one cancellation boundary. Once a verified identity is
+    // being persisted, cancellation cannot report a misleading "signed out".
+    internal sealed class LoginAttempt : IDisposable {
+        readonly CancellationTokenSource stop=new CancellationTokenSource();
+        readonly Action<string,int> report;
+        int state;
+        public LoginAttempt(Action<string,int> progress) { report=progress; }
+        public CancellationToken Token { get {return stop.Token;} }
+        public bool Cancel() {
+            if(Interlocked.CompareExchange(ref state,1,0)!=0)return false;
+            stop.Cancel();
+            return true;
+        }
+        public void Check() {
+            if(Volatile.Read(ref state)==1)throw new OperationCanceledException("已取消登录。");
+        }
+        public void Complete() {
+            if(Interlocked.CompareExchange(ref state,2,0)!=0)Check();
+        }
+        public void Stage(string name,int seconds) { Check();report(name,seconds); }
+        public void Dispose() { stop.Dispose(); }
     }
 
     // Called serially on the desktop worker. Only identity metadata survives a restart.
@@ -67,25 +91,40 @@ namespace PartTree {
             try { File.Delete(cache); File.Delete(cache + ".bak"); }
             catch (Exception) { throw new IOException("无法清除本机登录记录，请检查目录权限。"); }
         }
-        public void Resume() {
+        public void Resume(LoginAttempt attempt=null) {
             Reset();
             if (Remembered == "") return;
             Login = Remembered;
             UserId = rememberedId;
-            try { Verify(); }
+            try { Verify(attempt); }
             catch (GitHubOfflineException) { /* Only a previously verified identity may work offline. */ }
             catch (IOException) { Reset(); }
             catch (InvalidDataException) { Reset(); }
+            catch(OperationCanceledException) { Reset();throw; }
             finally { token = null; }
+            if(attempt!=null)try {attempt.Complete();}catch { Reset();throw; }
         }
-        public void SignIn(string login) {
+        public void SignIn(string login,LoginAttempt attempt=null,bool browser=false) {
             login = GitHubLink.Account((login ?? "").Trim());
             Reset();
-            if (!testing) Gcm(login, true);
-            Login = login;
-            if (String.Equals(login, Remembered, StringComparison.OrdinalIgnoreCase)) UserId = rememberedId;
             try {
-                Verify();
+                // A Git for Windows login may already be available. It still
+                // has to match GitHub /user, including the remembered numeric ID.
+                if(testing && TestMode=="pending" && attempt!=null) {
+                    attempt.Stage("browser",120);attempt.Token.WaitHandle.WaitOne(10000);attempt.Check();
+                }
+                if(testing && TestMode=="timeout")throw new IOException("浏览器授权超时，请重试。");
+                bool verified=false;
+                if(!browser) {
+                    try { VerifyLogin(login,attempt);verified=true; }
+                    catch(GitHubOfflineException) { throw; }
+                    catch(IOException) { if(testing)throw; }
+                }
+                if(!verified) {
+                    if(!testing)Gcm(login,true,attempt,browser);
+                    VerifyLogin(login,attempt);
+                }
+                if(attempt!=null)attempt.Complete();
                 var bytes = Encoding.UTF8.GetBytes(Login + "\n" + UserId.ToString(CultureInfo.InvariantCulture));
                 try {
                     if (!testing) bytes = ProtectedData.Protect(bytes, Purpose, DataProtectionScope.CurrentUser);
@@ -97,7 +136,13 @@ namespace PartTree {
             finally { token = null; }
         }
 
-        static string Gcm(string login, bool browser) {
+        void VerifyLogin(string login,LoginAttempt attempt) {
+            Login=login;
+            UserId=String.Equals(login,Remembered,StringComparison.OrdinalIgnoreCase)?rememberedId:0;
+            Verify(attempt);
+        }
+        static string Gcm(string login,bool browser,LoginAttempt attempt=null,bool force=false) {
+            if(attempt!=null)attempt.Stage(browser?"browser":"stored",browser?120:15);
             var exe = new [] {
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
@@ -108,7 +153,7 @@ namespace PartTree {
             }).FirstOrDefault(File.Exists);
             if (exe == null) throw new IOException("未找到 Git Credential Manager，请安装 Git for Windows。");
             try {
-                var start = new ProcessStartInfo(exe, browser ? "github login --browser --username " + login : "get") {
+                var start = new ProcessStartInfo(exe, browser ? "github login --browser " + (force?"--force ":"") + "--username " + login : "get") {
                     WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false, CreateNoWindow = true,
                     RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
                 };
@@ -122,9 +167,19 @@ namespace PartTree {
                     using (var input = proc.StandardInput) {
                         if (!browser) input.Write("protocol=https\nhost=github.com\nusername=" + login + "\n\n");
                     }
-                    if (!proc.WaitForExit(browser ? 180000 : 15000)) {
-                        try { proc.Kill(); } catch (Exception) {}
-                        throw new TimeoutException();
+                    // Only cancel the helper this attempt started. Do not
+                    // terminate the user's browser or another Git operation.
+                    var clock=Stopwatch.StartNew();
+                    int limit=browser?120000:15000;
+                    try {
+                        while(!proc.WaitForExit(150)) {
+                            if(attempt!=null)attempt.Check();
+                            if(clock.ElapsedMilliseconds>=limit)throw new TimeoutException();
+                        }
+                        if(attempt!=null)attempt.Check();
+                    } catch {
+                        try { if(!proc.HasExited){proc.Kill();proc.WaitForExit(1500);} } catch(Exception) {}
+                        throw;
                     }
                     if (proc.ExitCode != 0 || !output.Wait(2000) || !errors.Wait(2000)) throw new InvalidOperationException();
                     if (browser) return "";
@@ -135,11 +190,14 @@ namespace PartTree {
                         }
                     }
                 }
+            } catch(OperationCanceledException) { throw; }
+            catch(TimeoutException) {
+                throw new IOException(browser?"浏览器授权超时。请关闭过期的授权页，再重试登录。":"读取本机 GitHub 授权超时。");
             } catch (Exception) { /* Never propagate helper output or credential data. */ }
             throw new IOException(browser ? "GitHub 登录未完成，请重试浏览器授权。" : AuthMessage);
         }
 
-        public void Verify() {
+        public void Verify(LoginAttempt attempt=null) {
             token = null;
             if (Login == "") throw new IOException(AuthMessage);
             try {
@@ -154,8 +212,10 @@ namespace PartTree {
                     using (var h = SHA256.Create())
                         id = 1L + BitConverter.ToUInt32(h.ComputeHash(Encoding.ASCII.GetBytes(name.ToLowerInvariant())), 0);
                 } else {
-                    secret = Gcm(Login, false);
-                    var user = Request(secret, null);
+                    secret = Gcm(Login,false,attempt);
+                    if(attempt!=null)attempt.Stage("verify",15);
+                    var user = Request(secret,null,attempt);
+                    if(attempt!=null)attempt.Check();
                     object account;
                     name = GitHubLink.Account(user.TryGetValue("login", out account) ? account as string : null);
                     id = Positive(user, "id");
@@ -196,7 +256,7 @@ namespace PartTree {
             return (int)number;
         }
 
-        static Dictionary<string,object> Request(string secret, byte[] payload) {
+        static Dictionary<string,object> Request(string secret, byte[] payload,LoginAttempt attempt=null) {
             bool post = payload != null;
             try {
                 // Preserve system defaults, but enable TLS 1.2 on legacy Framework targets.
@@ -217,6 +277,7 @@ namespace PartTree {
                     request.AllowWriteStreamBuffering = false;
                     using (var stream = request.GetRequestStream()) stream.Write(payload, 0, payload.Length);
                 }
+                using(var cancel=attempt==null?default(CancellationTokenRegistration):attempt.Token.Register(request.Abort))
                 using (var response = (HttpWebResponse)request.GetResponse()) {
                     if ((int)response.StatusCode != (post ? 201 : 200)) throw new InvalidDataException();
                     using (var stream = response.GetResponseStream())
@@ -233,6 +294,7 @@ namespace PartTree {
                     }
                 }
             } catch (WebException ex) {
+                if(attempt!=null)attempt.Check();
                 using (var response = ex.Response as HttpWebResponse) {
                     int status = response == null ? 0 : (int)response.StatusCode;
                     if (status >= 400 && status < 500) throw new IOException(post ? DeniedMessage : AuthMessage);
@@ -244,6 +306,7 @@ namespace PartTree {
                     throw new IOException(AuthMessage);
                 }
             } catch (Exception ex) {
+                if(attempt!=null)attempt.Check();
                 if (post) throw new GitHubUnknownException(UnknownMessage);
                 if (ex is IOException) throw new GitHubOfflineException(OfflineMessage);
                 throw new IOException(AuthMessage);

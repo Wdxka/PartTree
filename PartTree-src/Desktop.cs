@@ -24,6 +24,8 @@ namespace PartTree {
         readonly GitHubSession account = new GitHubSession(Program.Home,Program.Testing);
         FeedbackStore feedback;
         bool authenticating, posting;
+        LoginAttempt loginAttempt;
+        bool exitAfterLogin;
         WebView2 web;
         NotifyIcon tray;
         bool exiting, minimize = true, working;
@@ -87,11 +89,13 @@ namespace PartTree {
             Activate();
         }
         void ExitNow() {
+            if(loginAttempt!=null) { exitAfterLogin=true; loginAttempt.Cancel();return; }
             if (inflight > 0) { Restore(); MessageBox.Show(this,"正在保存或读取文件。请完成后再退出。","PartTree"); return; }
             exiting=true; Close();
         }
         void OnClose(object sender,FormClosingEventArgs e) {
             if (Program.Testing || exiting || e.CloseReason != CloseReason.UserClosing) return;
+            if(loginAttempt!=null) { e.Cancel=true;ExitNow();return; }
             if (minimize && tray != null) {
                 e.Cancel=true; Hide();
                 if (!trayTip) { trayTip=true; tray.ShowBalloonTip(2500,"PartTree 仍在运行","双击托盘图标恢复窗口，右键可完全退出。",ToolTipIcon.Info); }
@@ -206,23 +210,38 @@ namespace PartTree {
                 return d.ShowDialog(this)==DialogResult.OK ? d.SelectedPath : null;
             }
         }
-        async Task<object> Authenticate(string cmd,string login) {
+        void LoginProgress(string stage,int seconds) {
+            var current=loginAttempt;
+            if(current==null||!IsHandleCreated||IsDisposed)return;
+            BeginInvoke((Action)delegate {
+                if(loginAttempt==current&&!exiting&&!IsDisposed && web.CoreWebView2!=null)
+                    web.CoreWebView2.PostWebMessageAsJson(Store.Json().Serialize(new { authStage=stage,seconds }));
+            });
+        }
+        async Task<object> Authenticate(string cmd,string login,bool browser) {
             if(authenticating||working||posting||inflight>1)
                 throw new IOException("正在处理其他操作，请稍后重试。");
             if(cmd!="signOut"&&store!=null&&account.UserId>0)
                 throw new IOException("切换账号前请先退出当前账号。");
             authenticating=true;
+            if(cmd!="signOut")loginAttempt=new LoginAttempt(LoginProgress);
             poll.Stop();
             try {
                 return await Task.Run<object>(() => {
                     store=null;gitVault=null;nas=null;feedback=null;outbox=null;
                     if(cmd=="signOut")account.SignOut();
-                    else if(cmd=="signIn")account.SignIn(login);
-                    else account.Resume();
-                    if(account.UserId>0)OpenWorkspace();
+                    else if(cmd=="signIn")account.SignIn(login,loginAttempt,browser);
+                    else account.Resume(loginAttempt);
+                    if(account.UserId>0){LoginProgress("opening",0);OpenWorkspace();}
                     return new { user=account.Login, remembered=account.Remembered, offline=account.Offline };
                 });
-            } finally { authenticating=false; }
+            } catch(OperationCanceledException) {
+                throw new IOException("已取消登录。可以重新选择授权方式。");
+            } finally {
+                if(loginAttempt!=null){loginAttempt.Dispose();loginAttempt=null;}
+                authenticating=false;
+                if(exitAfterLogin&&!exiting)BeginInvoke((Action)ExitNow);
+            }
         }
         async Task<object> Feedback(string cmd,Dictionary<string,object> msg) {
             if(posting)throw new IOException("正在同步反馈，请稍候。");
@@ -254,7 +273,8 @@ namespace PartTree {
             var project = Str(msg,"project");
             var version = Str(msg,"version");
             if (cmd=="exit") { BeginInvoke((Action)ExitNow); return true; }
-            if(cmd=="signIn"||cmd=="signOut"||cmd=="resume")return await Authenticate(cmd,Str(msg,"login"));
+            if(cmd=="cancelLogin")return loginAttempt!=null&&loginAttempt.Cancel();
+            if(cmd=="signIn"||cmd=="signOut"||cmd=="resume")return await Authenticate(cmd,Str(msg,"login"),Str(msg,"browser")=="yes");
             if(Program.Testing&&cmd=="sessionTest"){
                 if(msg.ContainsKey("mode"))account.TestMode=Str(msg,"mode");
                 var replay=new GitHubSession(Program.Home,true){TestMode=account.TestMode};

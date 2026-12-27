@@ -13,6 +13,18 @@
   const signIn=async name=>{$('loginName').value=name;await action('signIn')};
   test(!!$('loginName')&&await deniedRpc('init')&&await deniedRpc('feedbackList')&&await deniedRpc('nasList'),'首次登录前拦截项目、反馈和 NAS 访问');
   await screen('login');
+  await mock('pending');
+  $('loginName').value='test-member';
+  const waitingLogin=action('browserLogin');
+  await until(()=>$('loginInfo').textContent.includes('浏览器')&&!$('gate').querySelector('[data-act=cancelLogin]').hidden);
+  test(busy&&$('loginName').disabled&&$('loginInfo').textContent.includes('秒')&&await deniedRpc('init'),'GitHub 等待授权时显示倒计时并保持项目锁定');
+  await screen('login-wait');
+  const cancelledAt=Date.now();
+  await action('cancelLogin');await waitingLogin;
+  test(!busy&&!$('loginName').disabled&&$('loginInfo').textContent.includes('取消')&&Date.now()-cancelledAt<4000&&await deniedRpc('init'),'取消登录迅速解锁且没有进入项目');
+  test(!await rpc('cancelLogin')&&!$('gate').querySelector('[data-act=browserLogin]').hidden,'取消完成后可重试，过期的取消请求无效');
+  await mock('timeout');await signIn('test-member');
+  test(!busy&&$('loginInfo').textContent.includes('超时')&&!$('loginName').disabled&&await deniedRpc('init'),'登录超时允许重试且不切换账号');
   await mock('offline');await signIn('test-member');
   test(!!$('loginName')&&await deniedRpc('init'),'首次登录断网不能进入项目');
   await mock('');await signIn('test-member');

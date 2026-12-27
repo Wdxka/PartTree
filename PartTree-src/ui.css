@@ -167,3 +167,4 @@ dialog:has(#resolutionRows){width:min(740px,91vw)}
 .pick-row select{font-size:.93em;max-width:46%}
 .pick-row[data-both=true] b{color:var(--amber)}
 dialog[aria-busy=true] .actions{cursor:progress}
+.loginActions{min-height:38px}.loginActions [hidden]{display:none}.loginActions button{padding:6px 9px}.signin .loginActions{margin-block:-5px 1px}.signin #loginInfo{min-height:45px;line-height:1.55}.signin [data-act=cancelLogin]{color:var(--warn);border-color:currentColor}

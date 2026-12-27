@@ -31,6 +31,7 @@ const presets=['#225cba','#0f776c','#f2a654'].map((accent,i)=>({format:'PartTree
 let db, env, page='tree',selected='',filter='',focusFile='',query='',bookmarkOnly=false,err='',lastTime='',seq=0,pending=new Map(),busy=false,toastTimer,versionOfView=0,codeFiles=[],watching=false;
 const rpc=(cmd,data={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});window.chrome.webview.postMessage({...data,cmd,id})});
 window.chrome.webview.addEventListener('message',e=>{
+ if(e.data.authStage){loginProgress(e.data.authStage,e.data.seconds);return}
  const {id,error,result,tick}=e.data;
  if(tick){
   if(db&&!document.body.classList.contains('locked')&&!busy&&!saving&&!$('dialog').open){
@@ -608,10 +609,12 @@ function setSkinFields(s){
 }
 function formSkin(){return {format:'PartTree.Skin.1',mode:$('mode').value,accent:$('accent').value,background:$('background').value,font:+$('font').value,density:$('density').value}}
 async function action(a,id){
+ if(a==='cancelLogin')return cancelLogin();
+ if(a==='exit'&&document.body.classList.contains('locked'))return rpc('exit');
  if(busy||saving||watching&&a!=='cancel')return toast('正在处理项目，请稍候。');
  if(busy||saving)return;
  if(a==='exit')return rpc('exit');
- if(a==='signIn')return loginGitHub();
+ if(a==='signIn'||a==='browserLogin')return loginGitHub(a==='browserLogin');
  if(!db||document.body.classList.contains('locked'))return;
  if(a==='account'||a==='signOut'||a.startsWith('feedback'))return communityAction(a,id);
  const p=proj(),c=current(),m=branch('main');
