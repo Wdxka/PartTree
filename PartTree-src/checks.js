@@ -16,6 +16,7 @@
   await mock('offline');await signIn('test-member');
   test(!!$('loginName')&&await deniedRpc('init'),'首次登录断网不能进入项目');
   await mock('');await signIn('test-member');
+  test(document.querySelector('#rail .brand small').textContent===env.appVersion,'窗口显示实际程序集版本号');
   test(env.user==='test-member'&&$('user').textContent===env.user,'GitHub 账号作为操作身份');
   test((await rpc('sessionTest',{id:'file-identifier',cmd:'invalid'})).remembered===env.user,'业务数据不会覆盖客户端请求编号或命令');
   const replay=await mock('offline');
@@ -170,6 +171,14 @@
   test(!proj().demo&&current().count===2,'导入中文子目录与临时文件过滤');
   test(/^[a-f0-9]{40}$/.test(oidOf(current()))&&gitCache.get(proj().id)?.heads?.main==='R01','初始化本地 Git 仓库与主线');
   const firstId=oidOf(current());
+  const badIndex=structuredClone(db),badCodes=badIndex.projects.find(x=>x.id===db.current).codes;
+  const originalId=badCodes[0].id;badCodes[0].id='PT-CHANGED';
+  test(await deniedRpc('save',{value:JSON.stringify(badIndex)}),'存档层拒绝改写已有文件内部编码');
+  badCodes[0].id=originalId;badCodes[0].code='P-001';badCodes[1].code='p-001';
+  test(await deniedRpc('save',{value:JSON.stringify(badIndex)}),'存档层拒绝大小写不同的项目内重号');
+  const sameCase=structuredClone(proj());
+  codeChanges(sameCase,[{p:sameCase.codes[0].p.toLowerCase(),op:'新增'}]);
+  test(sameCase.codes.length===proj().codes.length&&sameCase.codes[0].id===originalId,'仅路径大小写改变不会重复登记内部编码');
   await action('file');await until(()=>$('fileRows')?.querySelector('td'));test(codeFiles.length===2,'按 Git 提交读取机械文件清单');await action('tree');
   await action('refresh');test(proj().commits.length===1,'无变化不增版');
   await rpc('prefs',{tray:'yes',interval:5});
@@ -305,6 +314,9 @@
   test(autoRule()?.root===env.nas&&!nasView.queue.items.length,'开启自动共享不追溯过去的小版本');
   await action('show','R01');await action('copy');test($('dialog').textContent.includes('已取出'),'历史版本取出');closeModal();
   await action('settings');test($('owner')&&$('owner').value===env.user&&$('codePattern'),'设置页显示项目负责人和编码规则');$('codePattern').value='^MECH-[0-9]{4}$';await action('preset','2');await action('prefs');
+  const invalidCodeState=structuredClone(db);
+  invalidCodeState.projects.find(x=>x.id===db.current).codes[0].code='INVALID';
+  test(await deniedRpc('save',{value:JSON.stringify(invalidCodeState)}),'存档层复核新增或修改的编码格式');
   test(document.documentElement.classList.contains('dark')&&proj().owner===env.user&&proj().codePattern==='^MECH-[0-9]{4}$','皮肤切换、项目负责人和编码规则保存');
   await screen('dark');
   const originalProject=proj().id,originalCode=proj().codes.find(f=>cadKind(f.p)==='part').code;

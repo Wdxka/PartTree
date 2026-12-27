@@ -59,7 +59,7 @@ namespace PartTree {
             save();
             var box=new NasOutbox(dir,44,store);
             box.SetRule("p",destination,true);
-            Check(box.Reconcile().items.Count==0,"no retroactive automatic sharing");
+            Check(box.Reconcile(destination).items.Count==0,"no retroactive automatic sharing");
             project.commits=project.commits.Concat(new[]{
                 new GitVault.Commit{id="S02",key=key,b="b",auto=true},
                 new GitVault.Commit{id="S03",key=key,b="b"},
@@ -67,24 +67,58 @@ namespace PartTree {
             ids.Add("S02",new string('3',40));ids.Add("S03",new string('4',40));ids.Add("R02",new string('5',40));
             save(); // simulate interruption between vault persistence and queue discovery
             box=new NasOutbox(dir,44,store);
-            var item=box.Reconcile().items.Single();
+            var item=box.Reconcile(destination).items.Single();
             Check(item.version=="S02"&&item.oid==ids["S02"],"recover only the authorized automatic version");
             Check(box.Enqueue(destination,"p","S02",key,item.oid).items.Count==1,"recover idempotently after restart");
             Deny(()=>box.Enqueue(destination,"p","S02",key,ids["S03"]),"wrong Git ID");
-            Deny(()=>new NasOutbox(dir,45,store).Reconcile(),"wrong local account");
+            Deny(()=>new NasOutbox(dir,45,store).Reconcile(destination),"wrong local account");
             Deny(()=>box.Send(new NasStore(Path.Combine(dir,"other")),null,item.id),"wrong NAS root");
             box.Remove(item.id);
-            Check(new NasOutbox(dir,44,store).Reconcile().items.Count==0,"cancelled item stays cancelled");
-            ids["R02"]=ids["R01"];save();
-            Deny(()=>box.Reconcile(),"changed consent boundary");
+            Check(new NasOutbox(dir,44,store).Reconcile(destination).items.Count==0,"cancelled item stays cancelled");
+            project.commits=project.commits.Concat(new[]{new GitVault.Commit{id="S04",key=key,b="b",auto=true}}).ToArray();
+            ids.Add("S04",new string('6',40));save();
+            var elsewhere=Path.Combine(dir,"other");
+            Check(box.Reconcile(elsewhere).items.Count==0&&new NasOutbox(dir,44,store).Reconcile(destination).items.Count==0,
+                "automatic snapshots created under a paused rule stay local after returning");
+            ids["S04"]=ids["R01"];save();
+            Deny(()=>box.Reconcile(destination),"changed consent boundary");
             File.WriteAllText(Path.Combine(dir,"nas-outbox.json"),"{",Program.Utf);
-            Deny(()=>box.Reconcile(),"invalid queue is never sent");
+            Deny(()=>box.Reconcile(destination),"invalid queue is never sent");
             Check(!Directory.Exists(destination),"queue tests perform no network writes");
             foreach(var bad in new[]{@"D:relative",@"\relative",@"\\incomplete",@"C:\",@"C:\root\PartTree-v1\objects"})
                 Deny(()=>NasSettings.Normalize(bad),"reject ambiguous or internal NAS path "+bad);
         }
+        static void Delivery(){
+            var home=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"delivery-"+Guid.NewGuid().ToString("N").Substring(0,8));
+            Program.Home=home;
+            var work=Directory.CreateDirectory(Path.Combine(home,"work")).FullName;
+            var output=Directory.CreateDirectory(Path.Combine(home,"packages")).FullName;
+            var root=Path.Combine(home,"vault");
+            var store=new Store(root);
+            var vault=new GitVault(root,store);
+            var part=Path.Combine(work,"=component.SLDPRT");
+            File.WriteAllText(part,"CAD001",Program.Utf);
+            var key=store.Snapshot(store.Register(work));
+            const string date="2020-08-10T16:00:00Z";
+            var record=new GitVault.Project{id="archive",name="archive",commits=new[]{
+                new GitVault.Commit{id="R01",key=key,b="main",title="fixture",user="engineer",time=date,parents=new string[0]}},
+                branches=new[]{new GitVault.Branch{id="main",head="R01"}},
+                releases=new[]{new GitVault.Release{name="old",@ref="R01",time=date}}};
+            vault.Save(Store.Json().Serialize(new GitVault.State{projects=new[]{record}}));
+            Deny(()=>DeliveryPack.Create(store,vault,"archive",0,"R01",key,work),"reject delivery inside a work folder");
+            DeliveryPack.Create(store,vault,"archive",0,"R01",key,output);
+            var archive=Directory.GetFiles(output,"*.zip").Single();
+            var original=Program.Hash(File.ReadAllBytes(archive));
+            Check(DeliveryPack.Cell("  =x").StartsWith("\"'")&&DeliveryPack.Cell("@x").StartsWith("\"'")&&DeliveryPack.Cell("a\"b")=="\"a\"\"b\"",
+                "neutralize spreadsheet formula cells and escape quotes");
+            var obj=store.ObjectPath(store.Files(key).Single().h);
+            File.WriteAllText(obj,"BAD001",Program.Utf);
+            Deny(()=>DeliveryPack.Create(store,vault,"archive",0,"R01",key,output),"reject same-size corrupt delivery object");
+            Check(Directory.GetFiles(output).Length==1&&original==Program.Hash(File.ReadAllBytes(archive))&&File.ReadAllText(part)=="CAD001",
+                "no incomplete ZIP and no overwrite after a failed export");
+        }
         public static int Main(){
-            try{Resolve();Queue();Console.WriteLine("PASS "+passed+" engineering checks");return 0;}
+            try{Resolve();Queue();Delivery();Console.WriteLine("PASS "+passed+" engineering checks");return 0;}
             catch(Exception ex){Console.Error.WriteLine(ex);return 1;}
         }
     }

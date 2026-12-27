@@ -30,6 +30,10 @@ try {
             $options += '/r:System.Windows.Forms.dll','/r:System.Drawing.dll',"/main:PartTree.$name"
             $files += 'Bootstrap.cs','NasStore.cs','NasProbe.cs','NasSettings.cs','LegacyImport.cs','NasOutbox.cs','Resolution.cs'
         }
+        if ($name -eq 'EngineeringChecks') {
+            $options += '/r:System.IO.Compression.dll'
+            $files += 'DeliveryPack.cs'
+        }
         if ($name -eq 'NasRaceChecks') { $options += '/define:NAS_TEST' }
         & $compiler @options @files
         if ($LASTEXITCODE) { throw "$name did not compile" }

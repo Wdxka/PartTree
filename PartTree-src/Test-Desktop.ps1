@@ -4,7 +4,8 @@ param([switch]$Release)
 $ErrorActionPreference = 'Stop'
 $base = Split-Path -LiteralPath $PSScriptRoot
 if ($Release) {
-    $file = Join-Path $base 'PartTree-NAS-0.4.0.exe'
+    $identity = ([xml](Get-Content -LiteralPath (Join-Path $PSScriptRoot 'app.manifest') -Raw)).assembly.assemblyIdentity
+    $file = Join-Path $base ("PartTree-NAS-" + ([version]$identity.version).ToString(3) + '.exe')
 } else {
     $base = Join-Path $base 'outputs\desktop-check'
     $file = Join-Path $base 'PreviewNas.exe'

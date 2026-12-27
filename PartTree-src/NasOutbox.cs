@@ -57,7 +57,7 @@ namespace PartTree {
         }
         // Record the consent boundary and the newly discovered versions in a single
         // atomic write. A crash after saving the project is recovered on the next read.
-        public Data Reconcile(){
+        public Data Reconcile(string activeRoot){
             lock(gate){
                 var d=Read();
                 if(d.rules.Count==0)return d;
@@ -68,8 +68,12 @@ namespace PartTree {
                     var ids=s.git[p.id];
                     if(rule.cursor>p.commits.Length||ids[p.commits[rule.cursor-1].id]!=rule.anchor)throw Invalid();
                     if(rule.cursor==p.commits.Length)continue;
-                    foreach(var c in p.commits.Skip(rule.cursor).Where(c=>c.auto&&c.b!="main"))
-                        Add(d,p,c,rule.root,ids[c.id]);
+                    // Advance across changes made while a destination was paused,
+                    // but never enqueue them for a different (or previous) share.
+                    if(Same(activeRoot,rule.root)) {
+                        foreach(var c in p.commits.Skip(rule.cursor).Where(c=>c.auto&&c.b!="main"))
+                            Add(d,p,c,rule.root,ids[c.id]);
+                    }
                     rule.cursor=p.commits.Length;
                     rule.anchor=ids[p.commits.Last().id];
                     changed=true;

@@ -59,7 +59,7 @@ namespace PartTree {
             feedback=new FeedbackStore(home,account.UserId);
         }
         public Desktop() {
-            Text = "PartTree 0.4.0  ·  机械版本管理    |    Git + NAS 测试版";
+            Text = "PartTree "+FeedbackStore.Version+"  ·  机械版本管理    |    Git + NAS 测试版";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             BackColor = Color.FromArgb(244,246,250);
             StartPosition = FormStartPosition.CenterScreen;
@@ -102,7 +102,7 @@ namespace PartTree {
             var menu = new ContextMenuStrip();
             menu.Items.Add("打开 PartTree",null,delegate { Restore(); });
             menu.Items.Add("完全退出",null,delegate { ExitNow(); });
-            tray = new NotifyIcon { Icon = Icon, ContextMenuStrip=menu, Text="PartTree 0.4.0 · NAS 测试版", Visible=true };
+            tray = new NotifyIcon { Icon = Icon, ContextMenuStrip=menu, Text="PartTree "+FeedbackStore.Version+" · NAS 测试版", Visible=true };
             tray.DoubleClick += delegate { Restore(); };
             wake = new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\PartTree.Desktop.Show.V2");
             wait = ThreadPool.RegisterWaitForSingleObject(wake,delegate(object state,bool timed) { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)Restore); },null,Timeout.Infinite,false);
@@ -149,6 +149,7 @@ namespace PartTree {
                 if (!Program.Testing) StartTray();
                 poll.Tick += delegate { if(!working && !exiting) c.PostWebMessageAsJson("{\"tick\":true}"); };
                 var html = Program.Text("index.html")
+                    .Replace("__APP_VERSION__",FeedbackStore.Version)
                     .Replace("/*styles*/",Program.Text("ui.css"))
                     .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("nas.js")+"\n"+Program.Text("engineering.js"))
                     .Replace("/*testing*/",Program.Testing ? Program.Text("checks.js") : "")
@@ -294,7 +295,11 @@ namespace PartTree {
                 var address=NasSettings.Normalize(Str(msg,"address"));
                 var next=new NasStore(address);
                 changingAddress=true;
-                try { await Task.Run(()=>NasSettings.Save(home,address)); }
+                try { await Task.Run(()=>{
+                    // Flush the cursor while the previous consent boundary is active.
+                    outbox.Reconcile(nas.Root);
+                    NasSettings.Save(home,address);
+                }); }
                 finally { changingAddress=false; }
                 nas=next; ++nasGeneration;
                 networkBusy=false; networkBusyGeneration=-1;
@@ -321,7 +326,7 @@ namespace PartTree {
                     if(cmd=="nasRule")return await Task.Run(()=>outbox.SetRule(project,active.Root,Str(msg,"enabled")=="yes"));
                     if(cmd=="nasEnqueue")return await Task.Run(()=>outbox.Enqueue(active.Root,project,version,key,Str(msg,"oid")));
                     if(cmd=="nasCancel")return await Task.Run(()=>outbox.Remove(item));
-                    return await Task.Run(()=>outbox.Reconcile());
+                    return await Task.Run(()=>outbox.Reconcile(active.Root));
                 } finally {queueBusy=false;}
             }
             if(cmd=="nasAdopt"||cmd=="nasTake") {
@@ -368,20 +373,7 @@ namespace PartTree {
                 var value=Str(msg,"value");
                 return await Disk(()=>gitVault.Save(value));
             }
-            if (cmd=="codeRule") {
-                var pattern=Str(msg,"pattern");
-                var value=Str(msg,"value");
-                if(pattern.Length>160||value.Length>60)throw new IOException("规则或编码超出长度限制。");
-                return await Disk(()=>{
-                    try {
-                        var rule=new System.Text.RegularExpressions.Regex(pattern,
-                            System.Text.RegularExpressions.RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(75));
-                        return (object)(value.Length==0||rule.IsMatch(value));
-                    } catch(System.Text.RegularExpressions.RegexMatchTimeoutException) {
-                        throw new IOException("编码匹配超时，请简化自定义编码正则。");
-                    } catch(ArgumentException) { throw new IOException("自定义编码正则无效，请检查后再保存。"); }
-                });
-            }
+            if(cmd=="codeRule")return await Task.Run(()=>GitVault.MatchCode(Str(msg,"pattern"),Str(msg,"value")));
             if (cmd=="prefs") {
                 minimize = Str(msg,"tray")=="yes";
                 poll.Interval = Math.Max(5,Math.Min(3600,Convert.ToInt32(msg["interval"])))*1000;

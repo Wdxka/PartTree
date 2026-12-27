@@ -39,6 +39,7 @@ namespace PartTree {
             public string id {get;set;} public bool demo {get;set;}
             public string owner {get;set;} public Handoff[] ownerHistory {get;set;}
             public Code[] codes {get;set;}
+            public string codePattern {get;set;}
             public Review[] reviews {get;set;}
             public Commit[] commits {get;set;} public Branch[] branches {get;set;} public Release[] releases {get;set;}
         }
@@ -167,10 +168,42 @@ namespace PartTree {
                 throw new IOException("项目负责人必须填写有效的 GitHub 用户名。");
             return name;
         }
+        public static bool MatchCode(string pattern,string value){
+            pattern=pattern??"";value=value??"";
+            if(pattern.Length>160||value.Length>60)throw new IOException("规则或编码超出长度限制。");
+            try {
+                var rule=new Regex(pattern,RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(75));
+                return value.Length==0||rule.IsMatch(value);
+            } catch(RegexMatchTimeoutException) {
+                throw new IOException("编码匹配超时，请简化自定义编码正则。");
+            } catch(ArgumentException) { throw new IOException("自定义编码正则无效，请检查后再保存。"); }
+        }
+        static void CheckCodes(Project old,Project p) {
+            if(p.codePattern!=old.codePattern)MatchCode(p.codePattern,"");
+            var previous=old.codes??new Code[0];
+            var next=p.codes??new Code[0];
+            if(previous.Length>next.Length)throw new IOException("不能移除已登记的文件内部编码。");
+            var unique=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var ids=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for(int i=0;i<next.Length;i++){
+                var x=next[i];
+                if(x==null||String.IsNullOrWhiteSpace(x.id)||String.IsNullOrWhiteSpace(x.p)||!ids.Add(x.id))
+                    throw new IOException("文件内部编码缺失或重复。");
+                if(!names.Add(x.p)&&i>=previous.Length)throw new IOException("同一文件不能重复登记。");
+                if(i<previous.Length&&(previous[i].p!=x.p||previous[i].id!=x.id))throw new IOException("文件内部编码不能改变。");
+                var value=(x.code??"").Trim();
+                if(value.Length==0)continue;
+                if(!unique.Add(value))throw new IOException("同一项目内的自定义编码不能重复。");
+                if((i>=previous.Length||previous[i].code!=x.code)&&!MatchCode(p.codePattern,value))
+                    throw new IOException("编码不符合当前项目正则规则。");
+            }
+        }
         void CheckOperator(Project old,Project p) {
             // Legacy import is lossless. Apply identity checks to new actions on
             // an existing project, without rewriting earlier authors or tags.
             if(String.IsNullOrEmpty(GitHubUser)||old==null)return;
+            CheckCodes(old,p);
             var owner=LocalOwner(old.owner);
             var next=LocalOwner(p.owner);
             var oldEvents=old.ownerHistory??new Handoff[0];
@@ -229,7 +262,7 @@ namespace PartTree {
                     if(ext==null||!skip.Contains(key)||files.Any(f=>f.p.EndsWith(ext,StringComparison.OrdinalIgnoreCase)))
                         throw new IOException("正式发布检查尚未完成。");
                 }
-                var codes=(p.codes??new Code[0]).ToDictionary(x=>x.p,StringComparer.OrdinalIgnoreCase);
+                var codes=(p.codes??new Code[0]).GroupBy(x=>x.p,StringComparer.OrdinalIgnoreCase).ToDictionary(g=>g.Key,g=>g.Last(),StringComparer.OrdinalIgnoreCase);
                 if(r.codes==null||r.codes.Length!=files.Count||r.codes.Select(x=>x.p).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=files.Count)
                     throw new IOException("交付编码清单不完整。");
                 var expected=new HashSet<string>(files.Select(f=>f.p),StringComparer.OrdinalIgnoreCase);

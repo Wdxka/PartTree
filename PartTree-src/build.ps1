@@ -59,7 +59,9 @@ try {
     }
     foreach($item in $buffers){$writer.Write([byte[]]$item.data)}
   } finally { $writer.Dispose() }
-  $target=if ($Release) { '..\PartTree-NAS-0.4.0.exe' } else { '..\outputs\desktop-check\PreviewNas.exe' }
+  $identity = ([xml](Get-Content -LiteralPath 'app.manifest' -Raw)).assembly.assemblyIdentity
+  $version = ([version]$identity.version).ToString(3)
+  $target=if ($Release) { "..\PartTree-NAS-$version.exe" } else { '..\outputs\desktop-check\PreviewNas.exe' }
   if (!$Release) { New-Item -Path '..\outputs\desktop-check' -ItemType Directory -Force | Out-Null }
   $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
   $opts = @('/nologo','/target:winexe','/platform:x64','/optimize+','/codepage:65001',"/out:$target",'/win32icon:parttree.ico','/win32manifest:app.manifest','/reference:System.Drawing.dll','/reference:System.Windows.Forms.dll','/reference:System.Web.Extensions.dll')
@@ -73,5 +75,7 @@ try {
   foreach ($name in 'LICENSE.txt','NOTICE.txt') { $opts += "/resource:$sdk\$name,$name" }
   & $csc @opts Bootstrap.cs Desktop.cs Store.cs GitRunner.cs GitVault.cs LegacyImport.cs NasSettings.cs GitHubLink.cs GitHubSession.cs ModuleStore.cs FeedbackStore.cs NasStore.cs NasProbe.cs NasOutbox.cs DeliveryPack.cs Resolution.cs
   if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
-  Get-Item -LiteralPath $target | Select-Object FullName, Length
+  $binary = Get-Item -LiteralPath $target
+  if ($binary.VersionInfo.FileVersion -ne $identity.version) { throw 'Assembly and manifest version mismatch' }
+  $binary | Select-Object FullName, Length
 } finally { Pop-Location }

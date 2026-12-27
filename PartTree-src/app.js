@@ -273,8 +273,8 @@ function historyPage(){
 }
 function graph(){
  const p=proj(), map=new Map(p.branches.map((b,i)=>[b.id,i]));
- const codes=query?new Map(p.codes.map(x=>[x.p,x.code])):null;
- let rows=p.commits.slice().reverse().filter(c=>(!filter||c.b===filter||branch(filter)?.head===c.id)&&(!bookmarkOnly||p.bookmarks?.includes(c.id))&&(!focusFile||c.changes.some(x=>x.p===focusFile))&&(!query||[c.id,c.title,c.user,branch(c.b).name,...c.changes.flatMap(x=>[x.p,codes.get(x.p)])].join(' ').toLowerCase().includes(query.trim().toLowerCase())));
+ const codes=query?new Map(p.codes.map(x=>[fileKey(x.p),x.code])):null;
+ let rows=p.commits.slice().reverse().filter(c=>(!filter||c.b===filter||branch(filter)?.head===c.id)&&(!bookmarkOnly||p.bookmarks?.includes(c.id))&&(!focusFile||c.changes.some(x=>x.p===focusFile))&&(!query||[c.id,c.title,c.user,branch(c.b).name,...c.changes.flatMap(x=>[x.p,codes.get(fileKey(x.p))])].join(' ').toLowerCase().includes(query.trim().toLowerCase())));
  const active=[...new Set(rows.map(c=>c.b))].sort((a,b)=>map.get(a)-map.get(b));
  const width=Math.min(innerWidth<1060?88:140,Math.max(74,50+active.length*16));
  $('list').parentElement.style.setProperty('--graph',width+'px');
@@ -384,8 +384,8 @@ async function filesPage(v){
  `<div class="pane timeline grow"><div class="toolbar"><div class="find">${icon('search')}<input type="search" id="findFile" placeholder="查找文件或编码"></div><select id="fileTypeFilter" aria-label="文件类型"><option value="">全部类型</option><option value="part">零件</option><option value="assembly">装配体</option><option value="drawing">工程图</option></select><div class="grow"></div><small id="fileCounter"></small></div><div class="scroll" id="fileRows">${empty('正在读取清单…')}</div></div>`;
  const entries=p.demo?p.files:await rpc('files',refOf(c));
  if(v!==versionOfView)return;
- const codes=new Map(p.codes.map(x=>[x.p,x]));
- codeFiles=entries.map(f=>({...f,...codes.get(f.p)}));
+ const codes=new Map(p.codes.map(x=>[fileKey(x.p),x]));
+ codeFiles=entries.map(f=>({...codes.get(fileKey(f.p)),...f}));
  const matchProject=projectMatches(p),stems=grouped(codeFiles,x=>stemName(x.p));
  const draw=()=>{
   const q=$('findFile').value.trim().toLowerCase(),kind=$('fileTypeFilter').value;
@@ -415,8 +415,8 @@ function reviewPage(){
  (p.releases.slice().reverse().map(releaseRow).join('')||empty('暂无正式版，合入主线后可单独发布。'))+'</div>';
 }
 function codeChanges(p,changes){
- const known=new Set(p.codes.map(c=>c.p));
- for(const x of changes)if(!known.has(x.p)&&x.op!=='移除'){p.codes.push({p:x.p,id:'PT-'+uid(),code:''});known.add(x.p)}
+ const known=new Set(p.codes.map(c=>fileKey(c.p)));
+ for(const x of changes)if(!known.has(fileKey(x.p))&&x.op!=='移除'){p.codes.push({p:x.p,id:'PT-'+uid(),code:''});known.add(fileKey(x.p))}
 }
 function nextId(main=false){
  const items=proj().commits.filter(c=>c.id.startsWith(main?'R':'S'));return (main?'R':'S')+String(Math.max(0,...items.map(c=>+c.id.slice(1)))+1).padStart(2,'0')
@@ -502,10 +502,10 @@ async function beginCommit(){
 const impactLabels={shared:'继续共用',clone:'计划另存为新件',separate:'同名或同编码，实际独立'};
 function drawDraft(){
  const p=proj(),diff=draft.data;
- const index=new Map(p.codes.map(f=>[f.p,f])),find=projectMatches(p);
+ const index=new Map(p.codes.map(f=>[fileKey(f.p),f])),find=projectMatches(p);
  draft.impacts=[];
  if(!p.demo)for(const change of diff.changes){
-  const f=index.get(change.p)||change,related=find(f);
+  const f=index.get(fileKey(change.p))||change,related=find(f);
   if(related.length)draft.impacts.push({file:f.p,projects:related.map(x=>x.id),names:related.map(x=>x.name)})
  }
  $('commitPreview').innerHTML=`<div class="note preview-files"><b>与 ${esc(draft.base)} 相比 · ${diff.changes.length} 个文件变更</b>${diff.changes.map(x=>'<div>'+esc(x.op)+'　'+esc(x.p)+'</div>').join('')}</div>`+
@@ -626,7 +626,7 @@ async function action(a,id){
  case 'engineering':engineeringModal();break;
  case 'engineeringReview':closeModal();page='check';render();break;
  case 'engineeringFiles':closeModal();selected=work().head;page='file';render();break;
- case 'license':modal('PartTree 0.4.0 · 第三方组件','<h3>'+esc(env.gitVersion||'Git for Windows 未安装')+'</h3><h3>Microsoft WebView2 SDK</h3><pre style="white-space:pre-wrap;font-size:12px">'+esc(await rpc('license'))+'</pre>',btn('cancel','关闭'));break;
+ case 'license':modal('PartTree '+env.appVersion+' · 第三方组件','<h3>'+esc(env.gitVersion||'Git for Windows 未安装')+'</h3><h3>Microsoft WebView2 SDK</h3><pre style="white-space:pre-wrap;font-size:12px">'+esc(await rpc('license'))+'</pre>',btn('cancel','关闭'));break;
  case 'git':await openLog();break;
  case 'githubSettings':await githubSettings();break;
  case 'githubSave':{

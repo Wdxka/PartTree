@@ -111,7 +111,7 @@ function nasPage(){
   return
  }
  const p=proj();
- $('page').innerHTML=topBar('本页每 '+db.interval+' 秒读取版本列表。仅在取出时下载文件。',btn('nasCheck','测试读写','check')+(p.demo?btn('tree','返回版本历史','tree','primary'):btn('nasShare','共享 '+current().id,'save','primary')))+
+ $('page').innerHTML=topBar('本页每 '+db.interval+' 秒读取版本列表。取出或接为分支时才下载文件。',btn('nasCheck','测试读写','check')+(p.demo?btn('tree','返回版本历史','tree','primary'):btn('nasShare','共享 '+current().id,'save','primary')))+
  `<div class="pane padded row between wrap">
  <div class="grow"><div class="row">${icon('nas')}<b>${esc(env.test?'隔离测试目录':nasName())}</b>${tag('Windows 共享','gray')}<span id="nasState">${tag(...nasSyncState())}</span></div><p class="mono" style="margin-top:7px;overflow-wrap:anywhere">${esc(env.nas)}</p><small>自动刷新每 ${db.interval} 秒，可点击右上角立即刷新。当前 Windows 账户用于访问共享目录。</small></div>
  <div class="row">${btn('nasAddress','更改地址','settings','small')}<small>${env.test?'仅本机测试':'断网时保留上次缓存'}</small></div>
@@ -137,7 +137,7 @@ async function nasAction(a,id){
    ${rule?'<div class="note">已授权目标　'+esc(rule.root)+'</div>':''}
    ${!here?'<div class="note">当前地址　'+esc(env.nas)+'</div>':''}
    <p>开启后，此项目各工作分支今后自动记录的小版本会进入待传队列，包括全部 CAD 文件、相对路径、提交人和版本说明。目录内有读取权限的成员可取用。</p>
-   <p class="hint">不回传过去的版本。手动提交和正式发布仍需单独共享。切换 NAS 地址会暂停原目标的发送，关闭自动共享后可在队列中取消待传项。</p>
+   <p class="hint">不回传过去的版本。手动提交和正式发布仍需单独共享。切换地址会暂停旧目标。暂停期间的新版本仅保留在本机，原有待传项可在队列中取消。</p>
    ${!proj().auto?'<p class="caution">本项目未开启定时记录，可在设置中启用自动检查。</p>':''}`,btn('cancel','返回')+(rule?btn('nasAutoOff','关闭自动共享','','danger'):'')+(here?'':btn('nasAutoOn',rule?'更换目标并开启':'确认开启','','primary')));
   return
  }

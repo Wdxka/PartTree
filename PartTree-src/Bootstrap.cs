@@ -10,8 +10,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("PartTree")]
 [assembly: AssemblyDescription("PartTree 机械版本管理 · Git + NAS 测试版")]
 [assembly: AssemblyProduct("PartTree")]
-[assembly: AssemblyVersion("0.4.0.0")]
-[assembly: AssemblyFileVersion("0.4.0.0")]
+[assembly: AssemblyVersion("0.5.0.0")]
+[assembly: AssemblyFileVersion("0.5.0.0")]
 namespace PartTree {
     static class Program {
         public static bool Testing;
