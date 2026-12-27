@@ -15,6 +15,8 @@ namespace PartTree {
         Store store;
         GitVault gitVault;
         NasStore nas;
+        NasOutbox outbox;
+        bool queueBusy,changingAddress;
         int nasGeneration;
         int networkBusyGeneration = -1;
         bool networkBusy;
@@ -46,9 +48,13 @@ namespace PartTree {
             legacy=!primary?null:Program.Testing?Path.Combine(home,"legacy-vault"):Path.Combine(Path.GetDirectoryName(home),"v1","vault");
             store = new Store(root);
             gitVault = new GitVault(root,store){GitHubUser=account.Login};
-            string share=Program.Testing ? Path.Combine(home,"shared-test") : NasSettings.Load(home);
-            if(Program.Testing)Directory.CreateDirectory(share);
+            string share=NasSettings.Load(home);
+            if(Program.Testing&&String.IsNullOrEmpty(share)){
+                share=Path.Combine(home,"shared-test");
+                Directory.CreateDirectory(share);
+            }
             nas=new NasStore(share);
+            outbox=new NasOutbox(home,account.UserId,store);
             ++nasGeneration;
             feedback=new FeedbackStore(home,account.UserId);
         }
@@ -208,7 +214,7 @@ namespace PartTree {
             poll.Stop();
             try {
                 return await Task.Run<object>(() => {
-                    store=null;gitVault=null;nas=null;feedback=null;
+                    store=null;gitVault=null;nas=null;feedback=null;outbox=null;
                     if(cmd=="signOut")account.SignOut();
                     else if(cmd=="signIn")account.SignIn(login);
                     else account.Resume();
@@ -281,13 +287,18 @@ namespace PartTree {
                 return await Disk(()=>gitVault.CheckRemote(project,remote));
             }
             if(cmd=="nasPick") return Program.Testing ? null : PickNas();
+            if(cmd.StartsWith("nas",StringComparison.Ordinal)&&changingAddress)
+                throw new IOException("正在保存 NAS 地址，请稍后再试。");
             if(cmd=="nasSet") {
+                if(queueBusy)throw new IOException("正在处理共享队列，请完成后再切换地址。");
                 var address=NasSettings.Normalize(Str(msg,"address"));
                 var next=new NasStore(address);
-                NasSettings.Save(home,address);
+                changingAddress=true;
+                try { await Task.Run(()=>NasSettings.Save(home,address)); }
+                finally { changingAddress=false; }
                 nas=next; ++nasGeneration;
                 networkBusy=false; networkBusyGeneration=-1;
-                return new { address=nas.Root, name=NasSettings.Name(nas.Root), generation=nasGeneration, exists=Directory.Exists(nas.Root) };
+                return new { address=nas.Root, name=NasSettings.Name(nas.Root), generation=nasGeneration };
             }
             if(cmd=="nasAddressCheck") {
                 var address=NasSettings.Normalize(Str(msg,"address"));
@@ -298,8 +309,21 @@ namespace PartTree {
                 return await Network(()=>active.List(Str(msg,"poll")!="yes"),true); }
             if(cmd=="nasCheck") { CheckNasGeneration(msg); var active=nas;
                 return await Network(()=>active.Probe()); }
-            if(cmd=="nasShare") { CheckNasGeneration(msg); var active=nas;
-                return await Network(()=>active.Publish(store,gitVault,project,version,key)); }
+            if(cmd=="nasQueue"||cmd=="nasRule"||cmd=="nasEnqueue"||cmd=="nasCancel"||cmd=="nasUpload") {
+                if(!msg.ContainsKey("generation"))throw new IOException("请重新确认共享地址。");
+                CheckNasGeneration(msg);
+                if(queueBusy)throw new IOException("正在处理共享队列，请稍后重试。");
+                queueBusy=true;
+                try {
+                    var active=nas;
+                    var item=Str(msg,"item");
+                    if(cmd=="nasUpload")return await Network(()=>outbox.Send(active,gitVault,item));
+                    if(cmd=="nasRule")return await Task.Run(()=>outbox.SetRule(project,active.Root,Str(msg,"enabled")=="yes"));
+                    if(cmd=="nasEnqueue")return await Task.Run(()=>outbox.Enqueue(active.Root,project,version,key,Str(msg,"oid")));
+                    if(cmd=="nasCancel")return await Task.Run(()=>outbox.Remove(item));
+                    return await Task.Run(()=>outbox.Reconcile());
+                } finally {queueBusy=false;}
+            }
             if(cmd=="nasTake") {
                 CheckNasGeneration(msg); var active=nas; var generation=nasGeneration;
                 var dest=Program.Testing?Path.Combine(Program.Home,"downloads"):Pick(false);
@@ -318,6 +342,7 @@ namespace PartTree {
                 string old=LegacyImport.Stage(legacy,root);
                 store=new Store(root);
                 gitVault=new GitVault(root,store){GitHubUser=account.Login};
+                outbox=new NasOutbox(home,account.UserId,store);
                 return old;
             });
             if (cmd=="license") return Program.Text("LICENSE.txt") + "\n\n" + Program.Text("NOTICE.txt");

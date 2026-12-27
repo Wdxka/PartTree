@@ -31,7 +31,8 @@ namespace PartTree {
                 value = value.Substring(1, value.Length - 2).Trim();
             if (value.Length == 0 || value.IndexOfAny(new[] { '*', '?' }) >= 0)
                 throw new InvalidDataException("NAS 地址格式无效。");
-            if (!Path.IsPathRooted(value))
+            if (!Path.IsPathRooted(value)||!(value.StartsWith(@"\\",StringComparison.Ordinal)||
+                (value.Length>=3&&Char.IsLetter(value[0])&&value[1]==':'&&(value[2]=='\\'||value[2]=='/'))))
                 throw new InvalidDataException("NAS 地址必须是绝对路径。");
             if (value.StartsWith(@"\\?\", StringComparison.Ordinal) || value.StartsWith(@"\\.\", StringComparison.Ordinal))
                 throw new InvalidDataException("不支持设备路径，请输入 UNC 共享路径或映射盘路径。");
@@ -39,6 +40,8 @@ namespace PartTree {
                 var full = Path.GetFullPath(value);
                 if (!Path.IsPathRooted(full)) throw new InvalidDataException("NAS 地址必须是绝对路径。");
                 full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (full.StartsWith(@"\\",StringComparison.Ordinal)&&full.Substring(2).Split('\\').Length<2)
+                    throw new InvalidDataException("请填写完整的 UNC 共享路径。");
                 if (full.Length == 0) throw new InvalidDataException("NAS 地址格式无效。");
                 var pieces = full.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
                 if (pieces.Any(x => String.Equals(x, "PartTree-v1", StringComparison.OrdinalIgnoreCase)))

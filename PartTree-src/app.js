@@ -34,8 +34,10 @@ window.chrome.webview.addEventListener('message',e=>{
  const {id,error,result,tick}=e.data;
  if(tick){
   if(db&&!document.body.classList.contains('locked')&&!busy&&!saving&&!$('dialog').open){
-   if(page==='nas'&&!nasView.loading)run(()=>reloadNas(true));
-   if(!watching&&proj()?.auto&&!proj().demo)run(()=>scan(true))
+   if(!watching)run(async()=>{
+    if(proj()?.auto&&!proj().demo)await scan(true);
+    if(env&&!$('dialog').open)await serviceNas()
+   })
   }
   return
  }
@@ -181,13 +183,13 @@ function chromeUI(){
  $('switcher').innerHTML=`<button data-act="switch">${icon('box')}<div class="grow"><b class="ell">${esc(p.name)}</b><small>${p.demo?'示例项目':'本地项目'}</small></div>${icon('down')}</button>`;
  const n=p.reviews.filter(r=>r.status==='待审核').length;
  const nav=['tree','file','meeting','check','tasks','nas'];if(env.modules?.length)nav.push('modules');
- $('nav').innerHTML=nav.map(k=>`<button class="${page===k?'active':''}" data-act="${k}">${icon(k==='modules'?'box':k)}${sections[k]}${k==='check'&&n?'<span class="badge">'+n+'</span>':''}</button>`).join('');
+ $('nav').innerHTML=nav.map(k=>`<button class="${page===k?'active':''}" data-act="${k}">${icon(k==='modules'?'box':k)}${sections[k]}${k==='nas'?'<span class="badge" id="queueBadge" hidden></span>':''}${k==='check'&&n?'<span class="badge">'+n+'</span>':''}</button>`).join('');
  document.querySelector('[data-act=demo]').innerHTML=icon('demo')+'操作演练';
  document.querySelector('[data-act=demo]').classList.toggle('active',page==='demo');
  document.querySelector('[data-act=feedback]').innerHTML=icon('feedback')+'快速反馈';
  document.querySelector('[data-act=settings]').innerHTML=icon('settings')+'设置';
  document.querySelector('#rail [data-act=exit]').innerHTML=icon('exit');
- accountLabel();
+ accountLabel();queueStatus();
  $('crumb').innerHTML=icon('file')+`<span class="muted ell">${esc(p.name)}</span>`+icon('right')+`<b>${sections[page]}</b>`;
  if(!p.demo)$('crumb').innerHTML+=btn('git','Git 版本库','tree','small');
  else if(canMigrate())$('crumb').innerHTML+=btn('migrate','复制旧版项目','copy','small');
@@ -200,6 +202,7 @@ function chromeUI(){
 }
 function updateStatus(){
  if(page==='nas'){nasStatus();return}
+ $('refresh').disabled=false;
  const p=proj();$('last').classList.toggle('alert',!!err);
  $('last').textContent=err?'检查失败 · 点击查看':p.demo?'示例数据 · 仅本机':(p.auto?'每 '+db.interval+' 秒检查':'手动检查')+(lastTime?' · '+lastTime:'');
  $('last').title=err||'';$('last').style.cursor=err?'pointer':'default';
@@ -413,14 +416,16 @@ async function scan(background){
  try{
   if(!background)await loadLog(p);
   const data=await rpc('capture',{token:b.token,key:last.key});
+  if(!db||p!==proj()||b!==work()||b.head!==last.id||saving||$('dialog').open)return;
   err='';lastTime=new Date().toLocaleTimeString('zh-CN',{hour12:false});
   if(data.key===last.key){if(!background)toast('文件内容没有变化，未增加版本。');return}
   const c=addCommit(data,'自动记录 '+data.changes.length+' 个文件变更',true,false);
   await persist();
   if(page==='tree'&&!$('dialog').open){if(selected===last.id&&!filter&&!query&&!focusFile)selected=c.id;render()}
+  if(autoRule()&&!nasView.sending&&!nasView.checking)await run(()=>queueCall('nasQueue'));
   toast('工作分支已保存小版本 '+c.id);
  }catch(e){err=e.message;if(!background)warn(e)}
- finally{watching=false;updateStatus()}
+ finally{watching=false;if(db)updateStatus()}
 }
 function projectPicker(){
  modal('切换项目',db.projects.map(p=>`<button class="option ${p===proj()?'chosen':''}" data-act="choose" data-id="${esc(p.id)}"><div class="grow"><b>${esc(p.name)}</b><small>${p.demo?'示例项目':esc(p.branches[1].path)}</small></div>${icon(p===proj()?'ok':'right')}</button>`).join(''),(canMigrate()?btn('migrate','复制旧版项目','copy'):'')+btn('import','导入本地项目','file','primary'))
@@ -680,6 +685,7 @@ async function enterWorkspace(){
  db=saved?JSON.parse(saved):{schema:1,tray:true,interval:30,skin:presets[0],current:'sample',projects:[sample()]};
  if(!saved)await persist();
  await preferences();resetView();
+ await run(()=>queueCall('nasQueue'));
  if(!proj().demo){try{await loadLog(proj())}catch(e){err=e.message;warn(e)}}
  render();document.body.classList.remove('locked');$('gate').replaceChildren();
  beginFeedbackSync()

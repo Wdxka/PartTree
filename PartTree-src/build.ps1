@@ -71,7 +71,7 @@ try {
   $opts += "/resource:$sdk\runtimes\win-x64\native\WebView2Loader.dll,WebView2Loader.dll"
   foreach ($name in 'index.html','app.js','community.js','nas.js','engineering.js','checks.js','ui.css','Tasks.html','Demo.html') { $opts += "/resource:$name,$name" }
   foreach ($name in 'LICENSE.txt','NOTICE.txt') { $opts += "/resource:$sdk\$name,$name" }
-  & $csc @opts Bootstrap.cs Desktop.cs Store.cs GitRunner.cs GitVault.cs LegacyImport.cs NasSettings.cs GitHubLink.cs GitHubSession.cs ModuleStore.cs FeedbackStore.cs NasStore.cs NasProbe.cs DeliveryPack.cs
+  & $csc @opts Bootstrap.cs Desktop.cs Store.cs GitRunner.cs GitVault.cs LegacyImport.cs NasSettings.cs GitHubLink.cs GitHubSession.cs ModuleStore.cs FeedbackStore.cs NasStore.cs NasProbe.cs NasOutbox.cs DeliveryPack.cs
   if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
   Get-Item -LiteralPath $target | Select-Object FullName, Length
 } finally { Pop-Location }

@@ -11,7 +11,7 @@ function loginPage(name='',problem=''){
  document.body.classList.add('locked');closeModal();
  db=env=null;saved=query=filter=focusFile=selected=lastTime=err=reportKey=actionId='';versionOfView++;
  codeFiles=[];draft=picking=null;gitCache.clear();
- Object.assign(nasView,{loading:false,last:'',error:'',rows:[],rejected:0,query:'',draft:null,request:nasView.request+1});
+ Object.assign(nasView,{queue:emptyQueue(),queueError:'',checking:false,sending:'',generation:-1,loading:false,last:'',error:'',rows:[],rejected:0,query:'',draft:null,request:nasView.request+1});
  for(const id of ['page','dialog','switcher','crumb','last','avatar','user','nav','toast'])$(id).replaceChildren();
  $('toast').hidden=true;
  $('gate').innerHTML=`<div class="loginPanel"><div class="blueprint">

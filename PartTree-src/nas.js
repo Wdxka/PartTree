@@ -1,13 +1,78 @@
-const nasView={loading:false,last:'',error:'',rows:[],rejected:0,query:'',draft:null,generation:0,request:0};
+const emptyQueue=()=>({items:[],rules:[]});
+const nasView={queue:emptyQueue(),queueError:'',sending:'',checking:false,loading:false,last:'',error:'',rows:[],rejected:0,query:'',draft:null,generation:0,request:0};
 const nasName=()=>{const p=String(env.nas||'').replace(/[\\/]+$/,'');const a=p.split(/[\\/]/);return a.at(-1)||'NAS 共享'};
-const nasSyncState=()=>!env.nas?['未配置','amber']:nasView.loading?['同步中','gray']:nasView.error?['离线缓存','amber']:['已连接','good'];
+const nasSyncState=()=>!env.nas?['未配置','amber']:nasView.sending?['正在上传','gray']:nasView.loading?['正在读取','gray']:nasView.error?[nasView.last?'离线缓存':'无法连接','amber']:nasView.last?['已连接','good']:['等待读取','gray'];
+const onThisNas=item=>!!item&&item.root.toLowerCase()===env.nas.toLowerCase();
+const autoRule=()=>nasView.queue.rules.find(r=>r.project===proj().id);
+function queueStatus(){
+ const n=nasView,items=n.queue.items,paused=items.filter(x=>!onThisNas(x)).length,failed=items.filter(x=>onThisNas(x)&&x.error).length;
+ const badge=$('queueBadge');
+ if(badge){badge.hidden=!items.length&&!n.queueError;badge.textContent=n.queueError?'!':String(items.length);badge.title=n.queueError||items.length+' 个待传版本'}
+ if(page!=='nas'||!$('queueLine'))return;
+ const rule=autoRule();
+ const info=n.queueError||[n.sending?'正在发送 '+(items.find(i=>i.id===n.sending)?.version||''):'待传 '+items.length+' 项',failed?failed+' 项待重试':'',paused?paused+' 项因地址变更暂停':''].filter(Boolean).join(' · ');
+ $('queueLine').innerHTML=`<span class="grow ell" title="${esc(info)}">${esc(info)}</span>`+
+  (proj().demo?'':btn('nasAuto',!rule?'开启小版本自动共享':onThisNas(rule)?'自动共享已开启':'自动共享已暂停','settings','small'))+
+  btn('nasPending','查看队列','right','small');
+ for(const el of document.querySelectorAll('[data-act=nasAddress],[data-act=nasAuto],[data-act=nasShare],[data-act=nasCheck],[data-act=nasTake]'))
+  el.disabled=!!n.sending||n.checking||(n.loading&&['nasShare','nasCheck','nasTake'].includes(el.dataset.act))||(!!n.error&&el.dataset.act==='nasTake');
+}
+async function queueCall(cmd,data={}){
+ const n=nasView,generation=n.generation;
+ if(n.checking||n.sending)throw Error('正在处理共享队列，请稍候。');
+ if(cmd==='nasUpload')n.sending=data.item;else n.checking=true;
+ queueStatus();
+ try{
+  const result=await rpc(cmd,{...data,generation});
+  if(generation!==n.generation||!env)throw Error('账号或共享地址已变更，请重新操作。');
+  n.queue=result;n.queueError='';
+  return result
+ }catch(e){
+  if(generation===n.generation&&cmd==='nasQueue')n.queueError=e.message;
+  throw e
+ }finally{
+  if(generation===n.generation){n.checking=false;n.sending='';if(env)queueStatus()}
+ }
+}
+function pendingDialog(){
+ const n=nasView;
+ const items=n.queue.items.map(i=>{
+  const active=onThisNas(i),sending=n.sending===i.id,canEdit=!n.sending&&!n.checking&&!n.loading;
+  return `<div class="note stack"><div class="row wrap"><b>${esc(i.name)} · ${esc(i.version)}</b>${tag(sending?'上传中':!active?'地址变更，暂停':i.error?'待重试':'等待发送',!active||i.error?'amber':'gray')}</div>
+  <span>${esc(i.title)}</span><small>${esc(i.root)}<br>Git ${esc(i.oid.slice(0,12))} · ${esc(fmt(i.added))}</small>
+  ${i.error?'<span class="error">上次失败　'+esc(i.error)+'</span>':''}
+  ${canEdit?'<div class="row">'+(active?btn('nasRetry','立即重试','refresh','small',i.id):'')+btn('nasDrop','取消待传','','small danger',i.id)+'</div>':''}</div>`
+ }).join('');
+ modal('NAS 待传队列',`<p class="hint">只向确认过的地址发送。切回相应地址后自动恢复，每个刷新周期尝试一个版本。取消待传会保留本地版本及已共享文件。</p>${n.queueError?'<p class="error">'+esc(n.queueError)+'</p>':''}${items||empty('没有待传版本')}`,btn('nasRecheck','重新读取','refresh')+btn('cancel','完成','','primary'))
+}
+async function uploadItem(item){
+ const n=nasView;
+ if(!onThisNas(item))throw Error('当前地址与待传目标不一致。');
+ const pending=queueCall('nasUpload',{item:item.id});nasList();
+ const result=await pending,failed=result.items.find(x=>x.id===item.id);
+ if(failed){toast(item.version+' 已保留在本机队列，请查看失败原因。');nasList();return false}
+ if(page==='nas')await reloadNas(true);
+ else n.last='';
+ return true
+}
+async function serviceNas(timed=true){
+ const n=nasView;
+ if(!env?.nas||n.loading||n.sending||n.checking)return;
+ if(n.queueError||n.queue.rules.length)await queueCall('nasQueue');
+ const item=n.queue.items.find(onThisNas);
+ if(page!=='nas'&&!item)return;
+ await reloadNas(timed);
+ if(item&&!n.error&&onThisNas(item)&&!$('dialog').open&&!n.sending&&n.queue.items.some(i=>i.id===item.id))await uploadItem(item)
+}
 function nasStatus(){
  const n=nasView;
  $('last').classList.toggle('alert',!!n.error);
  $('last').onclick=null;$('last').style.cursor='default';$('last').title=n.error;
  $('last').textContent=n.loading?'正在读取 NAS…':n.error?'NAS 读取失败':n.last?'上次刷新 '+n.last:'等待读取';
  if(!env.nas)$('last').textContent='尚未配置 NAS';
- $('refresh').disabled=n.loading
+ $('refresh').disabled=n.loading||!!n.sending;
+ if($('nasState'))$('nasState').innerHTML=tag(...nasSyncState());
+ queueStatus()
 }
 function nasList(){
  if(page!=='nas'||!$('nasRows'))return;
@@ -23,12 +88,11 @@ function nasList(){
  <td>${r.count} 件<small>${size(r.bytes)}</small></td><td>${btn('nasTake','取出副本','copy','small',id)}</td></tr>`).join('')}</tbody></table>`:
  empty(n.error?'暂时无法读取共享列表':q?'未找到匹配的版本':n.loading?'正在读取版本记录…':n.rejected?'没有通过校验的版本记录，请检查共享库。':'目录已连接，尚未共享版本。请从本地项目的版本详情中选择要共享的版本。');
  $('nasRows').scrollTop=scroll;
- for(const b of document.querySelectorAll('[data-act="nasCheck"],[data-act="nasTake"],[data-act="nasShare"]'))b.disabled=n.loading||!!n.error&&b.dataset.act!=='nasCheck';
  nasStatus()
 }
 async function reloadNas(timed=false){
  if(!env.nas)return;
- if(nasView.loading)return;
+ if(nasView.loading||nasView.sending)return;
  const generation=nasView.generation,request=++nasView.request;
  nasView.loading=true;nasList();
  try{
@@ -45,21 +109,41 @@ function nasPage(){
    '<div class="pane padded stack"><h3>尚未配置 NAS</h3><p class="hint">请选择团队共享目录。连接使用当前 Windows 账户的访问权限。</p><div>'+btn('nasAddress','设置地址','nas','primary')+'</div></div>';
   return
  }
- const p=proj(),sync=nasSyncState();
+ const p=proj();
  $('page').innerHTML=topBar('本页每 '+db.interval+' 秒读取版本列表。仅在取出时下载文件。',btn('nasCheck','测试读写','check')+(p.demo?btn('tree','返回版本历史','tree','primary'):btn('nasShare','共享 '+current().id,'save','primary')))+
  `<div class="pane padded row between wrap">
- <div class="grow"><div class="row">${icon('nas')}<b>${esc(env.test?'隔离测试目录':nasName())}</b>${tag('Windows 共享','gray')}${tag(sync[0],sync[1])}</div><p class="mono" style="margin-top:7px;overflow-wrap:anywhere">${esc(env.nas)}</p><small>自动刷新每 ${db.interval} 秒，可点击右上角立即刷新。当前 Windows 账户用于访问共享目录。</small></div>
+ <div class="grow"><div class="row">${icon('nas')}<b>${esc(env.test?'隔离测试目录':nasName())}</b>${tag('Windows 共享','gray')}<span id="nasState">${tag(...nasSyncState())}</span></div><p class="mono" style="margin-top:7px;overflow-wrap:anywhere">${esc(env.nas)}</p><small>自动刷新每 ${db.interval} 秒，可点击右上角立即刷新。当前 Windows 账户用于访问共享目录。</small></div>
  <div class="row">${btn('nasAddress','更改地址','settings','small')}<small>${env.test?'仅本机测试':'断网时保留上次缓存'}</small></div>
  </div>
+ <div class="row queue-line" id="queueLine"></div>
  <div class="note" id="nasInfo" hidden></div>
  <div class="pane timeline grow"><div class="toolbar"><div class="find">${icon('search')}<input type="search" id="nasFind" placeholder="搜索项目、分支、版本或提交人" value="${esc(nasView.query)}"></div><div class="grow"></div><small id="nasCount"></small></div><div class="scroll" id="nasRows"></div></div>
  <small>共享文件对有目录权限的成员可见。取出后请在 SolidWorks 中核对引用，原工作目录不会被覆盖。</small>`;
  $('nasFind').oninput=e=>{nasView.query=e.target.value;nasList()};
- if(nasView.loading)nasList();else return reloadNas()
+ if(nasView.loading||nasView.sending||nasView.checking)nasList();else return reloadNas()
 }
 async function nasAction(a,id){
  if(!env.nas&&(a==='refresh'||a==='nasShare'))a='nasAddress';
- if(a==='refresh')return reloadNas();
+ if(a==='refresh')return serviceNas(false);
+ if(a==='nasPending')return pendingDialog();
+ if(a==='nasRecheck'){await queueCall('nasQueue');return pendingDialog()}
+ if(a==='nasRetry'){const item=nasView.queue.items.find(i=>i.id===id);closeModal();if(await uploadItem(item))toast(item.version+' 已共享到 NAS。');return}
+ if(a==='nasDrop'){await queueCall('nasCancel',{item:id});return pendingDialog()}
+ if(a==='nasAuto'){
+  const rule=autoRule(),here=onThisNas(rule);
+  if(proj().demo)throw Error('示例项目不能共享。');
+  modal('小版本自动共享',`<h3>${esc(proj().name)}</h3>
+   ${rule?'<div class="note">已授权目标　'+esc(rule.root)+'</div>':''}
+   ${!here?'<div class="note">当前地址　'+esc(env.nas)+'</div>':''}
+   <p>开启后，此项目各工作分支今后自动记录的小版本会进入待传队列，包括全部 CAD 文件、相对路径、提交人和版本说明。目录内有读取权限的成员可取用。</p>
+   <p class="hint">不回传过去的版本。手动提交和正式发布仍需单独共享。切换 NAS 地址会暂停原目标的发送，关闭自动共享后可在队列中取消待传项。</p>
+   ${!proj().auto?'<p class="caution">本项目未开启定时记录，可在设置中启用自动检查。</p>':''}`,btn('cancel','返回')+(rule?btn('nasAutoOff','关闭自动共享','','danger'):'')+(here?'':btn('nasAutoOn',rule?'更换目标并开启':'确认开启','','primary')));
+  return
+ }
+ if(a==='nasAutoOn'||a==='nasAutoOff'){
+  await queueCall('nasRule',{project:proj().id,enabled:a==='nasAutoOn'?'yes':'no'});
+  closeModal();queueStatus();toast(a==='nasAutoOn'?'后续自动小版本将共享至当前地址。':'已停止添加新的自动小版本。');return
+ }
  if(a==='nasAddress'){
   modal('NAS 地址设置',`<p>填写共享根目录。PartTree 会在该目录下使用 <span class="mono">PartTree-v1</span> 文件夹。</p>
    ${field('共享根目录','<input type="text" id="nasAddressInput" maxlength="1024" spellcheck="false">')}
@@ -80,9 +164,9 @@ async function nasAction(a,id){
   const address=$('nasAddressInput')?.value||'';
   const changed=await rpc('nasSet',{address});
   env.nas=changed.address;nasView.generation=changed.generation;nasView.loading=false;nasView.last='';nasView.error='';nasView.rows=[];nasView.rejected=0;nasView.query='';nasView.draft=null;nasView.request++;
-  closeModal();render();toast(changed.exists?'NAS 地址已切换。':'地址已保存，当前无法连接，联网后可刷新。');return;
+  closeModal();render();toast('已保存共享地址，其他地址的待传版本将暂停。');return;
  }
- if(nasView.loading)throw Error('正在读取 NAS，请稍候。');
+ if(nasView.loading||nasView.sending)throw Error('正在访问 NAS，请稍候。');
  if(a==='nasCheck'){
   const check=await wait('正在测试读写和独占访问…',()=>rpc('nasCheck',{generation:nasView.generation}));
   modal('NAS 读写测试',tag(check.ok?'基础检查通过':'请检查访问权限',check.ok?'good':'amber')+
@@ -93,18 +177,23 @@ async function nasAction(a,id){
  if(a==='nasShare'){
   const p=proj(),c=current();
   if(p.demo)throw Error('示例项目没有实际文件，请先导入本地工程。');
-  nasView.draft={...refOf(c),generation:nasView.generation};
+  nasView.draft={...refOf(c),oid:oidOf(c),generation:nasView.generation};
   modal('共享所选版本',`<h3>${esc(p.name)}　·　${esc(c.id)}　·　${esc(branch(c.b).name)}</h3>
   <p>${esc(c.title)}</p><div class="note">${esc(env.nas)}<br>${c.count} 个文件　·　${size(c.bytes)}</div>
   <p>将所选版本的 CAD 文件、相对路径、提交人和版本说明复制至此目录。有读取权限的成员可以取用。</p>
-  <p class="hint">只共享这个版本，不传其他历史、任务或本机工作路径。后续修改需要再次选择共享。</p>`,confirmButtons('nasSend','确认共享'));return
+  <p class="hint">此次只共享所选快照，不传任务或本机工作路径。断网时保留在本机队列，联网后自动重试。</p>`,confirmButtons('nasSend','确认共享'));return
  }
  if(a==='nasSend'){
   const ref=nasView.draft;
   if(!ref||ref.generation!==nasView.generation||ref.project!==proj().id||ref.version!==current().id)throw Error('所选版本或 NAS 地址有变化，请重新选择。');
-  nasView.draft=null;closeModal();
-  await wait('正在校验文件并上传至 NAS…',()=>rpc('nasShare',{...ref,generation:nasView.generation}));
-  nasView.query='';page='nas';render();toast('版本 '+ref.version+' 已共享到 NAS。');return
+  const result=await queueCall('nasEnqueue',ref);
+  const item=result.items.find(i=>onThisNas(i)&&i.project===ref.project&&i.oid===ref.oid&&i.version===ref.version);
+  nasView.draft=null;closeModal();nasView.query='';
+  const offline=!!nasView.error;
+  const transfer=offline?null:uploadItem(item);
+  if(page!=='nas'){page='nas';render()}
+  if(!transfer){toast(ref.version+' 已加入待传队列，联网后将自动重试。');return}
+  if(await transfer)toast('版本 '+ref.version+' 已共享到 NAS。');return
  }
  if(a==='nasTake'){
   const row=nasView.rows.find(x=>x.id===id);

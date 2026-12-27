@@ -148,3 +148,12 @@ dialog .dhead .icon-btn{padding:4px}
  .pagehead p{font-size:13px}
  .detail .padded{padding:11px}
 }
+.queue-line{flex:none;color:var(--muted);font-size:.94em}
+#queueBadge{background:#b85028}
+#nasInfo{max-height:13vh;overflow:auto;flex:none}
+#page:has(#nasRows)>.timeline{min-height:174px}
+@media(max-height:740px){
+ #page:has(#nasRows)>.padded{padding:9px 12px}
+ #page:has(#nasRows) .pagehead p{max-width:40vw}
+ #page:has(#nasRows)>.padded .mono{font-size:12px}
+}
