@@ -138,6 +138,24 @@ function skin(s){
 async function preferences(){skin(db.skin);await rpc('prefs',{tray:db.tray?'yes':'no',interval:db.interval})}
 function resetView(){page='tree';filter=focusFile=query='';selected=work().head;lastTime=err=''}
 const sections={tree:'版本历史',file:'项目文件',check:'审核与发布',tasks:'任务大厅',nas:'NAS 共享',modules:'扩展模块',demo:'操作演练'};
+function engineeringSummary(p){
+ const main=branch('main'),pending=p.reviews.filter(r=>r.status==='待审核').length;
+ const head=byId(work().head),headIndex=p.commits.findIndex(c=>c.id===head?.id);
+ const manualIndex=Math.max(-1,...p.commits.map((c,i)=>!c.auto&&c.b===work().id?i:-1));
+ const autoCount=headIndex>manualIndex?p.commits.slice(manualIndex+1,headIndex+1).filter(c=>c.auto).length:0;
+ const files=(head?.changes||[]).map(x=>x.p),types={prt:0,asm:0,drw:0};
+ files.forEach(f=>{const ext=f.split('.').at(-1)?.toLowerCase();if(ext==='sldprt')types.prt++;if(ext==='sldasm')types.asm++;if(ext==='slddrw')types.drw++});
+ const warnings=[];
+ if(pending)warnings.push('有待审核变更');
+ if(autoCount)warnings.push(autoCount+' 个自动小版本未整理');
+ if(types.asm&&(!types.drw||!types.prt))warnings.push('装配体与关联文件需复核');
+ return {main,pending,autoCount,head,files,types,warnings,release:p.releases.find(r=>r.ref===main.head)};
+}
+function engineeringModal(){
+ const p=proj(),s=engineeringSummary(p),counts=`${s.types.prt} 个零件 · ${s.types.asm} 个装配体 · ${s.types.drw} 张工程图`;
+ const warnings=s.warnings.length?s.warnings.map(x=>tag(x,'amber','clock')).join(' '):tag('当前没有明显门禁提醒','good','ok');
+ modal('工程摘要',`<div class="engineering-summary"><div class="metric"><small>主线</small><b>${esc(s.main.head)}</b><span>${esc(s.release?.name||'尚未发布正式版')}</span></div><div class="metric"><small>当前工作</small><b>${esc(work().name)}</b><span>${esc(s.head?.id||'')}</span></div><div class="metric"><small>本节点文件</small><b>${s.files.length}</b><span>${esc(counts)}</span></div><div class="metric"><small>待处理</small><b>${s.pending+s.autoCount}</b><span>${s.pending?'待审核 ':''}${s.autoCount?'自动版本':''||'已清理'}</span></div></div><div class="divider"></div><h3>工程门禁提示</h3><div class="row wrap">${warnings}</div><p class="hint">这里根据版本关系和 SolidWorks 文件类型给出提醒。它不会替代设计师对装配关系、尺寸、公差和工程图的实际核对。</p>`,btn('engineeringReview','打开审核','check')+btn('engineeringFiles','查看当前文件','file')+btn('cancel','完成','','primary'));
+}
 function chromeUI(){
  const p=proj();
  $('switcher').innerHTML=`<button data-act="switch">${icon('box')}<div class="grow"><b class="ell">${esc(p.name)}</b><small>${p.demo?'示例项目':'本地项目'}</small></div>${icon('down')}</button>`;
@@ -197,7 +215,10 @@ async function openModule(id){
 }
 function historyPage(){
  const p=proj();
- $('page').innerHTML=topBar('工作分支  /  '+work().name+'     ·     '+p.branches.length+' 条分支   ·   '+p.commits.length+' 个版本',btn('import','导入项目','file')+btn('new','新建分支','tree')+btn('commit','提交版本','save','primary'))+
+ const s=engineeringSummary(p);
+ $('page').innerHTML=topBar('工作分支  /  '+work().name+'     ·     '+p.branches.length+' 条分支   ·   '+p.commits.length+' 个版本',btn('engineering','工程摘要','check','small')+btn('import','导入项目','file')+btn('new','新建分支','tree')+btn('commit','提交版本','save','primary'))+
+ `<div class="engineering-strip"><div class="metric"><small>主线</small><b>${esc(s.main.head)}</b><span>${esc(s.release?.name||'待发布')}</span></div><div class="metric"><small>当前工作</small><b>${esc(work().name)}</b><span>${esc(s.head?.id||'')}</span></div><div class="metric"><small>节点文件</small><b>${s.files.length}</b><span>${s.types.prt} 零件 · ${s.types.asm} 装配体 · ${s.types.drw} 工程图</span></div><div class="metric ${s.warnings.length?'warn':''}"><small>工程提醒</small><b>${s.pending+s.autoCount}</b><span>${s.warnings.length?s.warnings[0]:'当前清爽'}</span></div></div>`+
+ (s.warnings.length?`<div class="note engineering-warning">${icon('clock')}<span class="grow">${esc(s.warnings.join('　·　'))}</span>${btn('engineering','查看摘要','right','link small')}</div>`:'')+
  `<div class="split"><div class="pane timeline"><div class="toolbar">
  <select id="branchFilter" aria-label="筛选分支"><option value="">全部分支</option>${p.branches.map(b=>'<option value="'+esc(b.id)+'" '+(b.id===filter?'selected':'')+'>'+esc(b.name)+'</option>').join('')}</select>
  <div class="find">${icon('search')}<input id="query" type="search" placeholder="搜索版本、说明或文件" value="${esc(query)}"></div>
@@ -451,6 +472,9 @@ async function action(a,id){
  switch(a){
  case 'cancel':closeModal();break;
  case 'settings':settings();break;
+ case 'engineering':engineeringModal();break;
+ case 'engineeringReview':closeModal();page='check';render();break;
+ case 'engineeringFiles':closeModal();page='file';render();break;
  case 'license':modal('PartTree 0.4.0 · 第三方组件','<h3>'+esc(env.gitVersion||'Git for Windows 未安装')+'</h3><h3>Microsoft WebView2 SDK</h3><pre style="white-space:pre-wrap;font-size:12px">'+esc(await rpc('license'))+'</pre>',btn('cancel','关闭'));break;
  case 'git':await openLog();break;
  case 'githubSettings':await githubSettings();break;

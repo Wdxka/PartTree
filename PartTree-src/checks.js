@@ -66,6 +66,10 @@
   test(env.home===originalHome&&(await rpc('feedbackList')).length===5,'重新登录原账号恢复反馈记录');
   test(document.querySelectorAll('.commit').length===9,'示例分支与历史节点');
   await screen('home');
+  test(!!document.querySelector('.engineering-strip')&&$('page').textContent.includes('主线'),'工程摘要显示主线、工作分支和文件类型');
+  await action('engineering');
+  test($('dialog').textContent.includes('工程门禁提示')&&$('dialog').textContent.includes('本节点文件'),'工程摘要弹窗可查看门禁信息');
+  closeModal();
   await action('file');await until(()=>$('fileRows')?.querySelector('td'));test(codeFiles.length===7,'文件清单');
   await action('code','0');$('title').value=codeFiles[1].code;
   let denied=false;try{await action('codeOK')}catch(e){denied=e.message.includes('相同编码')}
