@@ -317,7 +317,7 @@ function details(){
  <h2>${esc(c.title)}</h2><small>${esc(c.user)}　·　${new Date(c.time).toLocaleString('zh-CN',{hour12:false})}</small>
  ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+btn('nasShare','共享此版本到 NAS','nas','small link')}
  ${fact('来源版本',c.parents.join(' + ')||'初始快照')}${fact('文件总量',c.count+' 个　·　'+size(c.bytes))}
- ${c.engineering?`<div class="engineering-detail"><b>工程变更</b><div class="row wrap">${tag(engineeringLabel(engineeringTypes,c.engineering.type),'','check')}${tag('影响 '+engineeringLabel(engineeringImpacts,c.engineering.impact),c.engineering.impact==='high'?'amber':'gray')}${tag(engineeringLabel(engineeringChecks,c.engineering.verification),c.engineering.verification==='verified'?'good':'amber')}</div></div>`:''}
+ ${c.engineering?`<div class="engineering-detail"><b>工程变更</b><div class="row wrap">${tag(engineeringLabel(engineeringTypes,c.engineering.type),'','check')}${tag('影响 '+engineeringLabel(engineeringImpacts,c.engineering.impact),c.engineering.impact==='high'?'amber':'gray')}${tag(engineeringLabel(engineeringChecks,c.engineering.verification),c.engineering.verification==='verified'?'good':'amber')}</div>${c.engineering.reason?'<small>变更原因　'+esc(c.engineering.reason)+'</small>':''}${c.engineering.scope?'<small>影响范围　'+esc(c.engineering.scope)+'</small>':''}${c.engineering.evidence?'<small>验证方法　'+esc(c.engineering.evidence)+'</small>':''}</div>`:''}
  ${!p.demo&&b.path?fact('工作目录',b.path)+btn('folder','打开目录','file','link small',b.id):''}
  ${r?.reason?'<div class="note">驳回理由　'+esc(r.reason)+'</div>':''}
  <div class="divider"></div><div class="row between"><h4>本次变更 · ${c.changes.length}</h4>${btn('file','全部文件','right','link small')}</div>
@@ -428,13 +428,14 @@ async function beginCommit(){
  modal('提交版本',`<div class="row">${tag(b.name,'','tree')}<span class="hint">${p.demo?'演示提交 · 不读取实际文件':esc(b.path)}</span></div>`+
  field('修改说明','<textarea id="title" rows="3" maxlength="240" placeholder="说明本次修改内容"></textarea>')+
  `<div class="row wrap"><div class="grow">${field('变更类型',`<select id="changeType">${typeOptions}</select>`)}</div><div class="grow">${field('影响等级',`<select id="changeImpact">${impactOptions}</select>`)}</div><div class="grow">${field('验证状态',`<select id="changeVerification">${checkOptions}</select>`)}</div></div>`+
+ `<details class="engineering-template"><summary>填写设计变更记录（推荐）</summary><div class="stack">${field('变更原因','<input type="text" id="changeReason" maxlength="180" placeholder="为什么要改，例如干涉、强度或客户要求">')}${field('影响范围','<input type="text" id="changeScope" maxlength="180" placeholder="涉及哪些零件、装配关系、工程图或工艺">')}${field('验证方法','<input type="text" id="changeEvidence" maxlength="180" placeholder="如何验证，例如装配试装、测量或评审记录">')}</div></details>`+
  `<div class="note" style="max-height:170px;overflow:auto"><b>${diff.changes.length} 个文件变更</b>${diff.changes.map(x=>'<div>'+esc(x.op)+'　'+esc(x.p)+'</div>').join('')}</div><p class="hint">提交当前快照。提交后不会直接改变主线。</p>`,
  btn('cancel','取消')+btn('onlyCommit','仅提交')+btn('sendCommit','提交并申请合并','','primary'));
 }
 async function commitOK(apply){
  const title=required();
  if(draft.b!==work().id)throw Error('工作分支已改变，请重新提交。');
- const engineering={type:$('changeType')?.value||'other',impact:$('changeImpact')?.value||'medium',verification:$('changeVerification')?.value||'pending'};
+ const engineering={type:$('changeType')?.value||'other',impact:$('changeImpact')?.value||'medium',verification:$('changeVerification')?.value||'pending',reason:$('changeReason')?.value.trim()||'',scope:$('changeScope')?.value.trim()||'',evidence:$('changeEvidence')?.value.trim()||''};
  const c=addCommit({...draft,engineering},title,false,apply);await persist();closeModal();resetView();render();toast('已保存 '+c.id+(apply?'，已提交审核':''))
 }
 async function newBranch(){

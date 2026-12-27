@@ -125,8 +125,8 @@
   await rpc('mutate');await until(()=>proj().commits.length===2&&!watching);
   await preferences();test(proj().commits.length===2&&current().changes.length===1,'实际轮询自动版本与差异清单（5 秒）');
   await screen('local');
-  await action('commit');$('title').value='确认孔位';$('changeType').value='dimension';$('changeImpact').value='high';$('changeVerification').value='verified';await action('sendCommit');
-  test(proj().commits.at(-1).engineering.type==='dimension'&&proj().commits.at(-1).engineering.impact==='high'&&proj().commits.at(-1).engineering.verification==='verified','提交保存变更类型、影响等级和验证状态');
+  await action('commit');$('title').value='确认孔位';$('changeType').value='dimension';$('changeImpact').value='high';$('changeVerification').value='verified';$('changeReason').value='修正上壳开孔与接口干涉';$('changeScope').value='上壳零件、总装和工程图';$('changeEvidence').value='装配试装并复核工程图';await action('sendCommit');
+  test(proj().commits.at(-1).engineering.type==='dimension'&&proj().commits.at(-1).engineering.impact==='high'&&proj().commits.at(-1).engineering.verification==='verified'&&proj().commits.at(-1).engineering.reason.includes('干涉'),'提交保存变更类型、影响等级和设计变更记录');
   const first=proj().reviews[0].id;
   await action('new');$('title').value='试装分支';await action('newOK');closeModal();
   test(work().path.includes('copies')&&work().head==='S02','新分支建立独立工作副本');
