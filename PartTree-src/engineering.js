@@ -20,15 +20,7 @@ function sampleEntries(p,c){
 }
 const manifestAt=(p,c)=>p.demo?Promise.resolve(sampleEntries(p,c)):rpc('files',{project:p.id,version:c.id,key:c.key});
 const fileKey=s=>s.replaceAll('/','\\').toLowerCase();
-function indexByStem(entries){
- const index=new Map();
- for(const f of entries){
-  const stem=stemName(f.p);
-  if(!index.has(stem))index.set(stem,[]);
-  index.get(stem).push(f)
- }
- return index
-}
+const indexByStem=entries=>grouped(entries,x=>stemName(x.p));
 function compareManifests(left,right){
  const a=new Map(left.map(f=>[fileKey(f.p),f])),b=new Map(right.map(f=>[fileKey(f.p),f]));
  const index=indexByStem(right),rows=[];
@@ -115,7 +107,7 @@ function drawComparison(){
  $('meetingDiff').innerHTML=visible.length?`<table class="table"><thead><tr><th>文件 / 相对路径</th><th>变更</th><th>基准 → 评审</th></tr></thead><tbody>${visible.map(x=>`<tr>
   <td><div class="fileline">${fileIcon(x.p)}<span>${esc(x.p)}</span></div>${x.note?'<small class="caution">'+esc(x.note)+'</small>':''}</td>
   <td>${tag(x.op,x.op==='移除'?'amber':x.op==='新增'?'good':'')}</td>
-  <td class="diff-size">${x.before?size(x.before.size):'—'} → ${x.after?size(x.after.size):'—'}</td></tr>`).join('')}</tbody></table>`:empty(s.rows.length?'当前筛选没有匹配项。':'两个版本文件内容相同。')
+  <td class="diff-size">${x.before?size(x.before.size):'—'} → ${x.after?size(x.after.size):'—'}${!proj().demo&&x.op==='修改'&&size(x.before.size)===size(x.after.size)?'<small class="mono" title="内容校验值已变化">'+esc(x.before.h.slice(0,8))+' → '+esc(x.after.h.slice(0,8))+'</small>':''}</td></tr>`).join('')}</tbody></table>`:empty(s.rows.length?'当前筛选没有匹配项。':'两个版本文件内容相同。')
 }
 const meetingNotes=p=>(p.minutes||[]).filter(x=>x.left===meetingState.left&&x.right===meetingState.right).reverse();
 function minutesRow(n){

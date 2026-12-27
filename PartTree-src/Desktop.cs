@@ -325,6 +325,20 @@ namespace PartTree {
                 var value=Str(msg,"value");
                 return await Disk(()=>gitVault.Save(value));
             }
+            if (cmd=="codeRule") {
+                var pattern=Str(msg,"pattern");
+                var value=Str(msg,"value");
+                if(pattern.Length>160||value.Length>60)throw new IOException("规则或编码超出长度限制。");
+                return await Disk(()=>{
+                    try {
+                        var rule=new System.Text.RegularExpressions.Regex(pattern,
+                            System.Text.RegularExpressions.RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(75));
+                        return (object)(value.Length==0||rule.IsMatch(value));
+                    } catch(System.Text.RegularExpressions.RegexMatchTimeoutException) {
+                        throw new IOException("编码匹配超时，请简化自定义编码正则。");
+                    } catch(ArgumentException) { throw new IOException("自定义编码正则无效，请检查后再保存。"); }
+                });
+            }
             if (cmd=="prefs") {
                 minimize = Str(msg,"tray")=="yes";
                 poll.Interval = Math.Max(5,Math.Min(3600,Convert.ToInt32(msg["interval"])))*1000;

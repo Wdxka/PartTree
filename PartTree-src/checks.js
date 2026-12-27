@@ -70,10 +70,27 @@
   await action('engineering');
   test($('dialog').textContent.includes('工程门禁提示')&&$('dialog').textContent.includes('本节点文件'),'工程摘要弹窗可查看门禁信息');
   closeModal();
-  await action('shortcuts');test($('dialog').textContent.includes('工程师快捷操作')&&$('dialog').textContent.includes('提交当前工作版本'),'快捷键面板显示工程师常用流程');closeModal();
+  const press=(target,key,ctrlKey=true,shiftKey=false)=>target.dispatchEvent(new KeyboardEvent('keydown',{key,ctrlKey,shiftKey,bubbles:true,cancelable:true}));
+  await action('commit');$('title').value='保留修改说明';
+  press($('title'),'k');press($('title'),'r',true,true);press($('title'),'F5',false);
+  test($('dialog').open&&$('title')?.value==='保留修改说明'&&press($('title'),'v',true,true),'编辑提交说明时快捷键保护草稿和原生粘贴');closeModal();
+  press($('query'),'v',true,true);test(!$('dialog').open,'搜索输入框保留粘贴功能');
+  press(document.body,'k');test($('dialog').textContent.includes('工程师快捷操作')&&$('dialog').textContent.includes('提交当前工作版本'),'快捷键面板显示工程师常用流程');closeModal();
+  await action('settings');const origWork=proj().work;$('work').value='b';$('codePattern').value='[';let badPattern=false;
+  try{await action('prefs')}catch(e){badPattern=e.message.includes('正则无效')}
+  test(badPattern&&proj().work===origWork,'无效规则不污染未保存的工作分支');
+  test(await deniedRpc('codeRule',{pattern:'^(a+)+$',value:'a'.repeat(53)+'!'}),'正则超时停止匹配');
+  await action('preset','2');const preview=document.documentElement.classList.contains('dark');closeModal();
+  test(preview&&!document.documentElement.classList.contains('dark'),'预览皮肤后取消恢复原设置');
+  $('query').value='PT-02-011';$('query').dispatchEvent(new Event('input'));
+  test(document.querySelectorAll('.commit').length===6,'按零件编码筛选装配设计历史');
+  await action('clearFile');
   await action('toggleBookmark');test(proj().bookmarks.includes(selected)&&$('page').textContent.includes('关键节点'),'版本可标记为关键节点');await action('bookmarks');test(document.querySelectorAll('.commit').length>0&&Array.from(document.querySelectorAll('.commit')).every(x=>x.textContent.includes('关键节点'))&&$('page').textContent.includes('显示全部'),'关键节点筛选只显示已标记版本');await action('bookmarks');
   await action('file');await until(()=>$('fileRows')?.querySelector('td'));test(codeFiles.length===7,'文件清单');
   $('fileTypeFilter').value='assembly';$('fileTypeFilter').dispatchEvent(new Event('change'));test($('fileRows').textContent.includes('终端总装.SLDASM')&&!$('fileRows').textContent.includes('上壳.SLDPRT'),'按零件、装配体和工程图筛选文件');$('fileTypeFilter').value='';$('fileTypeFilter').dispatchEvent(new Event('change'));
+  $('findFile').value='没有这张图纸';$('findFile').oninput();
+  test($('fileCounter').textContent.startsWith('0 / 7')&&$('fileRows').querySelector('[data-act=clearFiles]'),'无匹配的文件显示计数和清除入口');
+  await action('clearFiles');test($('fileRows').querySelectorAll('tbody tr').length===7,'一键恢复全部文件');
   await action('cadLinks',1);test($('dialog').textContent.includes('上壳.SLDDRW')&&$('dialog').textContent.includes('实际引用路径'),'提示配套零件、装配体和工程图的引用核对');closeModal();
   const owner=proj(),relatedFixture=structuredClone(owner);relatedFixture.id='related-fixture';relatedFixture.demo=false;relatedFixture.name='关联测试项目';relatedFixture.codes=[{p:'上壳.SLDPRT',id:'RELATED-1',code:codeFiles[1].code}];db.git['related-fixture']=structuredClone(db.git[owner.id]);db.projects.push(relatedFixture);
   test(relatedProjects(owner,codeFiles[1]).some(x=>x.id==='related-fixture'),'识别同编码或同名零件的关联项目');
@@ -146,7 +163,7 @@
   const first=proj().reviews[0].id;
   await action('new');$('title').value='试装分支';await action('newOK');closeModal();
   test(work().path.includes('copies')&&work().head==='S02','新分支建立独立工作副本');
-  await action('switchWork');test($('dialog').textContent.includes('个人设计')&&$('dialog').textContent.includes('个版本'),'切换工作分支时显示版本、待审核和同步状态');await action('activateWork','a');
+  await action('switchWork');test($('dialog').textContent.includes('个人设计')&&$('dialog').textContent.includes('个本地版本')&&$('dialog').textContent.includes('基于当前主线')&&!$('dialog').textContent.includes('已同步'),'切换分支时区分本地记录和主线基准');await action('activateWork','a');
   test(work().name==='个人设计'&&work().path.endsWith('fixture'),'工作分支切换');
   await action('check');await action('approve',first);
   test($('dialog').textContent.includes('送审修改')&&$('dialog').textContent.includes('上壳.SLDPRT')&&!!$('dialog').querySelector('[data-act=approveOK]'),'审核以 Git 共同版本核对送审改动');
@@ -220,6 +237,12 @@
   test(denied&&branch('main').head==='R13','过期主线阻止合入');
   closeModal();await action('tree');await rpc('narrow');await delay(180);
   await screen('compact');
+  test($('page').scrollHeight===$('page').clientHeight&&$('list').clientHeight>=300,'紧凑窗口优先显示历史和版本操作');
+  await action('settings');$('font').value='16';$('font').oninput();
+  const actions=$('dialog').querySelector('.actions').getBoundingClientRect();
+  test(actions.bottom<=innerHeight&&$('dialog').querySelector('.body').scrollHeight>$('dialog').querySelector('.body').clientHeight,'大字号设置长表单内滚动且底部操作可见');
+  await action('prefs');await screen('compact-large');
+  test(['.detail .foot','.detail .dhead','.toolbar','.engineering-strip'].every(x=>{const el=document.querySelector(x);return el.scrollWidth<=el.clientWidth}),'窄窗口大字号工具栏和操作按钮完整可见');
   test(document.documentElement.scrollWidth===innerWidth&&$('page').scrollWidth===$('page').clientWidth,'窄窗口无水平溢出');
   test(errors.length===0,'未捕获界面错误检查');
   await report(true)

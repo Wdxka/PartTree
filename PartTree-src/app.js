@@ -25,7 +25,7 @@ const field=(title,s)=>`<label class="field"><span>${esc(title)}</span>${s}</lab
 const empty=s=>`<div class="empty">${esc(s)}</div>`;
 const now=()=>new Date().toISOString(), uid=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint32Array(4)),x=>x.toString(16).padStart(8,'0')).join('');
 const fmt=t=>new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(t)).replace('/','-');
-const size=n=>n>1048576?(n/1048576).toFixed(2)+' MB':Math.max(1,Math.round(n/1024))+' KB';
+const size=n=>n<1024?n+' B':n>=1048576?(n/1048576).toFixed(2)+' MB':Math.max(1,Math.round(n/1024))+' KB';
 const colors=['#367bec','#119784','#9762d4','#d8872e','#d1577a','#347eaa'];
 const presets=['#225cba','#0f776c','#f2a654'].map((accent,i)=>({format:'PartTree.Skin.1',accent,background:['#e5edf7','#d7ebe5','#202935'][i],mode:['light','light','dark'][i],font:[14,14,13][i],density:['standard','relaxed','compact'][i]}));
 let db, env, page='tree',selected='',filter='',focusFile='',query='',bookmarkOnly=false,err='',lastTime='',seq=0,pending=new Map(),busy=false,toastTimer,versionOfView=0,codeFiles=[],watching=false;
@@ -50,19 +50,21 @@ async function wait(text,fn){
  try{return await fn()} finally{busy=false;$('busy').hidden=true}
 }
 function modal(title,body,actions=''){
- if($('dialog').open)$('dialog').close();
- $('dialog').innerHTML=`<div class="dhead row between"><h2>${esc(title)}</h2>${btn('cancel','','close','icon-btn')}</div><div class="body">${body}<div class="error" id="formerr"></div></div>${actions?'<div class="actions">'+actions+'</div>':''}`;
+ if($('dialog').open)closeModal();
+ $('dialog').innerHTML=`<div class="dhead row between"><h2>${esc(title)}</h2>${btn('cancel','','close','icon-btn')}</div><div class="body">${body}</div><div class="error" role="alert" id="formerr"></div>${actions?'<div class="actions">'+actions+'</div>':''}`;
  $('dialog').showModal();$('dialog').querySelector('input[type=text],textarea')?.focus();
 }
-function closeModal(){$('dialog').close()}
+function closeModal(){
+ if(!$('dialog').open)return;
+ if($('dialog').querySelector('#mode'))skin(db.skin);
+ $('dialog').close()
+}
+$('dialog').addEventListener('cancel',e=>{e.preventDefault();if(!busy&&!saving)closeModal()});
 const confirmButtons=(a,t)=>btn('cancel','取消')+btn(a,t,'','primary');
 const proj=()=>db.projects.find(p=>p.id===db.current), byId=id=>proj().commits.find(c=>c.id===id), branch=id=>proj().branches.find(b=>b.id===id), work=()=>branch(proj().work), current=()=>byId(selected)||byId(work().head);
 const who=()=>proj().demo?'设计师 A':env.user;
 const ownerOf=p=>p.owner||'项目负责人';
-function codeRule(p,value){
- if(!value||!p.codePattern)return true;
- try{return new RegExp(p.codePattern).test(value)}catch(e){throw Error('项目编码正则无效，请在设置中修正。')}
-}
+const codeRule=(pattern,value='')=>!pattern||rpc('codeRule',{pattern,value});
 function sample(){
  const p={id:'sample',demo:true,name:'手持终端',work:'a',auto:false,owner:'项目负责人',codePattern:'^PT-[0-9]{2}-[0-9]{3}$',codes:[],commits:[],reviews:[],releases:[],
  branches:[{id:'main',name:'主线',head:'R13'},{id:'a',name:'上壳优化',head:'S08',base:'R13'},{id:'b',name:'支架减重',head:'S07',base:'R12'},{id:'c',name:'接口调整',head:'S04',base:'R12'}]};
@@ -138,36 +140,41 @@ function skin(s){
  const r=document.documentElement;r.classList.toggle('dark',dark);
  let hex=s.accent;
  const lum=k=>[1,3,5].map(i=>parseInt(k.slice(i,i+2),16)).reduce((a,v,i)=>a+v*[.299,.587,.114][i],0);
- if(dark&&lum(hex)<142)hex='#'+hex.slice(1).match(/../g).map(x=>Math.round(122+parseInt(x,16)*.52).toString(16)).join('');
+ // Keep custom text colors legible on the workspace and on primary controls.
+ const tint=(k,f,t)=>'#'+k.slice(1).match(/../g).map(x=>Math.round(t+parseInt(x,16)*f).toString(16).padStart(2,'0')).join('');
+ if(dark&&lum(hex)<155)hex=tint(hex,.36,160);
+ if(!dark&&lum(hex)>110)hex=tint(hex,110/lum(hex),0);
  for(const [k,v] of Object.entries({blue:hex,on:lum(hex)>146?'#10243b':'white',fs:s.font+'px',panel:s.background,rh:({compact:63,standard:76,relaxed:86}[s.density])+'px'}))r.style.setProperty('--'+k,v);
 }
 async function preferences(){skin(db.skin);await rpc('prefs',{tray:db.tray?'yes':'no',interval:db.interval})}
 function resetView(){page='tree';filter=focusFile=query='';bookmarkOnly=false;selected=work().head;lastTime=err=''}
 const sections={tree:'版本历史',file:'项目文件',meeting:'设计评审',check:'审核与发布',tasks:'任务大厅',nas:'NAS 共享',modules:'扩展模块',demo:'操作演练'};
+function branchWorkStatus(p,b,lookup=new Map(p.commits.map(c=>[c.id,c]))){
+ const pending=p.reviews.filter(r=>r.status==='待审核'&&lookup.get(r.ref)?.b===b.id).length;
+ let head=lookup.get(b.head),autos=0;
+ while(head?.auto&&head.b===b.id&&autos<p.commits.length){autos++;head=lookup.get(head.parents[0])}
+ const stale=b.id!=='main'&&b.base!==p.branches.find(x=>x.id==='main').head;
+ return {count:p.commits.filter(c=>c.b===b.id).length,pending,autos,stale};
+}
 function engineeringSummary(p){
- const main=branch('main'),pending=p.reviews.filter(r=>r.status==='待审核').length;
- const head=byId(work().head),headIndex=p.commits.findIndex(c=>c.id===head?.id);
- const manualIndex=Math.max(-1,...p.commits.map((c,i)=>!c.auto&&c.b===work().id?i:-1));
- const autoCount=headIndex>manualIndex?p.commits.slice(manualIndex+1,headIndex+1).filter(c=>c.auto).length:0;
- const files=(head?.changes||[]).map(x=>x.p),types={prt:0,asm:0,drw:0};
- files.forEach(f=>{const ext=f.split('.').at(-1)?.toLowerCase();if(ext==='sldprt')types.prt++;if(ext==='sldasm')types.asm++;if(ext==='slddrw')types.drw++});
+ const main=branch('main'),pending=p.reviews.filter(r=>r.status==='待审核').length,head=byId(work().head);
+ const {autos:autoCount,stale}=branchWorkStatus(p,work());
+ const files=(head?.changes||[]).map(x=>x.p),types={part:0,assembly:0,drawing:0};
+ files.forEach(f=>{const k=cadKind(f);if(k in types)types[k]++});
  const warnings=[];
- if(pending)warnings.push('有待审核变更');
- if(autoCount)warnings.push(autoCount+' 个自动小版本未整理');
- if(types.asm&&(!types.drw||!types.prt))warnings.push('装配体与关联文件需复核');
+ if(stale)warnings.push('主线已更新，送审前请对比');
+ if(pending)warnings.push(pending+' 项待审核');
+ if(autoCount)warnings.push(autoCount+' 个小版本待整理');
+ if(types.assembly)warnings.push('请复核装配引用和配套图纸');
  return {main,pending,autoCount,head,files,types,warnings,release:p.releases.find(r=>r.ref===main.head)};
 }
-function branchWorkStatus(p,b){
- const commits=p.commits.filter(c=>c.b===b.id),pending=p.reviews.filter(r=>r.status==='待审核'&&commits.some(c=>c.id===r.ref)).length,autos=commits.filter(c=>c.auto).length;
- return {count:commits.length,pending,autos,last:commits.at(-1)?.id||b.head};
-}
 function engineeringModal(){
- const p=proj(),s=engineeringSummary(p),counts=`${s.types.prt} 个零件 · ${s.types.asm} 个装配体 · ${s.types.drw} 张工程图`;
- const warnings=s.warnings.length?s.warnings.map(x=>tag(x,'amber','clock')).join(' '):tag('当前没有明显门禁提醒','good','ok');
- modal('工程摘要',`<div class="engineering-summary"><div class="metric"><small>主线</small><b>${esc(s.main.head)}</b><span>${esc(s.release?.name||'尚未发布正式版')}</span></div><div class="metric"><small>当前工作</small><b>${esc(work().name)}</b><span>${esc(s.head?.id||'')}</span></div><div class="metric"><small>本节点文件</small><b>${s.files.length}</b><span>${esc(counts)}</span></div><div class="metric"><small>待处理</small><b>${s.pending+s.autoCount}</b><span>${s.pending?'待审核 ':''}${s.autoCount?'自动版本':''||'已清理'}</span></div></div><div class="divider"></div><h3>工程门禁提示</h3><div class="row wrap">${warnings}</div><p class="hint">这里根据版本关系和 SolidWorks 文件类型给出提醒。它不会替代设计师对装配关系、尺寸、公差和工程图的实际核对。</p>`,btn('engineeringReview','打开审核','check')+btn('engineeringFiles','查看当前文件','file')+btn('cancel','完成','','primary'));
+ const p=proj(),s=engineeringSummary(p),counts=`${s.types.part} 零件 · ${s.types.assembly} 装配体 · ${s.types.drawing} 工程图`;
+ const warnings=s.warnings.length?s.warnings.map(x=>tag(x,'amber','clock')).join(' '):tag('暂无提醒','good','ok');
+ modal('工程摘要',`<div class="engineering-summary"><div class="metric"><small>主线</small><b>${esc(s.main.head)}</b><span>${esc(s.release?.name||'当前主线未发布')}</span></div><div class="metric"><small>当前工作分支</small><b>${esc(work().name)}</b><span>${esc(s.head.id)} · 共 ${s.head.count} 个文件</span></div><div class="metric"><small>本节点文件变更</small><b>${s.files.length} 项</b><span>${esc(counts)}</span></div><div class="metric"><small>项目待审核</small><b>${s.pending} 项</b><span>工作分支待整理 ${s.autoCount} 个小版本</span></div></div><h3>工程门禁提示</h3><div class="row wrap">${warnings}</div><p class="hint">统计基于已保存的工作分支最新节点。请在 SolidWorks 中复核实际装配关系、尺寸、公差和工程图。</p>`,btn('engineeringReview','打开审核','check')+btn('engineeringFiles','查看当前文件','file')+btn('cancel','完成','','primary'));
 }
 function shortcutModal(){
- modal('工程师快捷操作','<div class="shortcut-list"><div><kbd>Ctrl</kbd> + <kbd>K</kbd><span>打开本窗口</span></div><div><kbd>F5</kbd><span>检查当前工作目录</span></div><div><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd><span>回到版本历史并刷新</span></div><div><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd><span>提交当前工作版本</span></div><div><kbd>Esc</kbd><span>关闭当前窗口</span></div></div><p class="hint">快捷键只在已登录工作区生效。提交和刷新仍会经过同样的版本、锁定和审核检查。</p>',btn('cancel','完成','','primary'));
+ modal('工程师快捷操作','<div class="shortcut-list"><div><kbd>Ctrl</kbd> + <kbd>K</kbd><span>打开本窗口</span></div><div><kbd>F5</kbd><span>检查当前工作目录</span></div><div><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd><span>回到版本历史并刷新</span></div><div><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd><span>提交当前工作版本</span></div><div><kbd>Esc</kbd><span>关闭当前窗口</span></div></div><p class="hint">输入文字或打开对话框时暂停快捷操作。提交和刷新仍会经过同样的版本、锁定和审核检查。</p>',btn('cancel','完成','','primary'));
 }
 function chromeUI(){
  const p=proj();
@@ -229,13 +236,13 @@ async function openModule(id){
 function historyPage(){
  const p=proj();
  const s=engineeringSummary(p);
- $('page').innerHTML=topBar('工作分支  /  '+work().name+'     ·     '+p.branches.length+' 条分支   ·   '+p.commits.length+' 个版本',btn('engineering','工程摘要','check','small')+btn('import','导入项目','file')+btn('new','新建分支','tree')+btn('commit','提交版本','save','primary'))+
- `<div class="engineering-strip"><div class="metric"><small>主线</small><b>${esc(s.main.head)}</b><span>${esc(s.release?.name||'待发布')}</span></div><div class="metric"><small>当前工作</small><b>${esc(work().name)}</b><span>${esc(s.head?.id||'')}</span></div><div class="metric"><small>节点文件</small><b>${s.files.length}</b><span>${s.types.prt} 零件 · ${s.types.asm} 装配体 · ${s.types.drw} 工程图</span></div><div class="metric ${s.warnings.length?'warn':''}"><small>工程提醒</small><b>${s.pending+s.autoCount}</b><span>${s.warnings.length?s.warnings[0]:'当前清爽'}</span></div></div>`+
- (s.warnings.length?`<div class="note engineering-warning">${icon('clock')}<span class="grow">${esc(s.warnings.join('　·　'))}</span>${btn('engineering','查看摘要','right','link small')}</div>`:'')+
+ $('page').innerHTML=topBar('工作分支  /  '+work().name+'     ·     '+p.branches.length+' 条分支   ·   '+p.commits.length+' 个版本',btn('import','导入项目','file')+btn('new','新建分支','tree')+btn('commit','提交版本','save','primary'))+
+ `<div class="engineering-strip"><span>主线 <b>${esc(s.main.head)}</b> ${s.release?'已发布':'未发布'}</span><span>工作版本 <b>${esc(s.head.id)}</b><span class="wide"> · ${s.head.count} 个文件</span></span><span title="零件 ${s.types.part} · 装配体 ${s.types.assembly} · 工程图 ${s.types.drawing}">本次变更 <b>${s.files.length}</b> 项</span>
+ <span class="grow ell ${s.warnings.length?'engineering-warning':''}" title="${esc(s.warnings.join(' · '))}">${s.warnings.length?icon('clock')+' '+esc(s.warnings.join(' · ')):'暂无提醒'}</span>${btn('engineering','工程摘要','right','link small')}</div>`+
  `<div class="split"><div class="pane timeline"><div class="toolbar">
  <select id="branchFilter" aria-label="筛选分支"><option value="">全部分支</option>${p.branches.map(b=>'<option value="'+esc(b.id)+'" '+(b.id===filter?'selected':'')+'>'+esc(b.name)+'</option>').join('')}</select>
- <div class="find">${icon('search')}<input id="query" type="search" placeholder="搜索版本、说明或文件" value="${esc(query)}"></div>
- <div class="stretch"></div>${btn('bookmarks',bookmarkOnly?'显示全部':'关键节点','tag','small')}${focusFile?btn('clearFile','项目视角','close','small'):btn('file','按文件查看','box','small')}</div>
+ <div class="find">${icon('search')}<input id="query" type="search" placeholder="版本、文件、编码或提交人" aria-label="搜索版本、文件、编码或提交人" value="${esc(query)}"></div>
+ ${btn('bookmarks',bookmarkOnly?'显示全部':'关键节点','tag','small')}${focusFile?btn('clearFile','项目视角','close','small'):btn('file','按文件查看','box','small')}</div>
  ${focusFile?'<div class="note ell" title="'+esc(focusFile)+'">文件历史　'+esc(focusFile)+'</div>':''}
  <div class="headings"><div>分支图</div><div>版本与变更</div><div>提交人 / 时间</div></div>
  <div id="list" class="scroll"></div></div><div class="pane detail" id="detail"></div></div>`;
@@ -248,14 +255,16 @@ function historyPage(){
 }
 function graph(){
  const p=proj(), map=new Map(p.branches.map((b,i)=>[b.id,i]));
- let rows=p.commits.slice().reverse().filter(c=>(!filter||c.b===filter||branch(filter)?.head===c.id)&&(!bookmarkOnly||p.bookmarks?.includes(c.id))&&(!focusFile||c.changes.some(x=>x.p===focusFile))&&(!query||[c.id,c.title,c.user,branch(c.b).name,...c.changes.map(x=>x.p)].join(' ').toLowerCase().includes(query.trim().toLowerCase())));
+ const codes=query?new Map(p.codes.map(x=>[x.p,x.code])):null;
+ let rows=p.commits.slice().reverse().filter(c=>(!filter||c.b===filter||branch(filter)?.head===c.id)&&(!bookmarkOnly||p.bookmarks?.includes(c.id))&&(!focusFile||c.changes.some(x=>x.p===focusFile))&&(!query||[c.id,c.title,c.user,branch(c.b).name,...c.changes.flatMap(x=>[x.p,codes.get(x.p)])].join(' ').toLowerCase().includes(query.trim().toLowerCase())));
  const active=[...new Set(rows.map(c=>c.b))].sort((a,b)=>map.get(a)-map.get(b));
  const width=Math.min(innerWidth<1060?88:140,Math.max(74,50+active.length*16));
  $('list').parentElement.style.setProperty('--graph',width+'px');
- if(!rows.length){$('list').innerHTML=empty('没有符合条件的版本');$('detail').innerHTML=empty('请选择其他分支或清除筛选');return}
+ if(!rows.length){$('list').innerHTML=empty('没有符合条件的版本');$('detail').innerHTML=empty('没有匹配的版本')+btn('clearFile','清除全部筛选','close','subtle');return}
  if(!rows.some(c=>c.id===selected))selected=rows[0].id;
  const h=parseInt(getComputedStyle(document.documentElement).getPropertyValue('--rh')),x=b=>active.length===1?width/2:19+(width-38)*active.indexOf(b)/(active.length-1),y=i=>(i+.5)*h;
- const color=b=>colors[map.get(b)%colors.length],idx=new Map(rows.map((c,i)=>[c.id,i]));
+ const palette=document.documentElement.classList.contains('dark')?['#75abff','#50c9b2','#c699ff','#f5bb75','#ff94ae','#86c6eb']:colors;
+ const color=b=>palette[map.get(b)%palette.length],idx=new Map(rows.map((c,i)=>[c.id,i]));
  let lines='',dots='';
  rows.forEach((c,i)=>{
   const xx=x(c.b),yy=y(i),col=color(c.b);
@@ -279,7 +288,10 @@ function graph(){
  }).join('');
  const old=$('list').scrollTop;
  $('list').innerHTML=`<div class="graph"><svg class="lanes" width="${width}" height="${rows.length*h}" fill="none" stroke-linejoin="round" stroke-linecap="round">${lines+dots}</svg>${html}</div>`;
- $('list').scrollTop=old;details()
+ $('list').scrollTop=old;
+ const y0=idx.get(selected)*h;
+ if(y0<old||y0+h>old+$('list').clientHeight)$('list').scrollTop=Math.max(0,y0-($('list').clientHeight-h)/2);
+ details()
 }
 
 function art(){
@@ -303,11 +315,21 @@ function fileIcon(path){
 const cadKind=path=>{const ext=path.split('.').at(-1)?.toLowerCase();return ext==='sldprt'?'part':ext==='sldasm'?'assembly':ext==='slddrw'?'drawing':'other'};
 const baseName=path=>path.split(/[\\/]/).at(-1).toLowerCase();
 const stemName=path=>baseName(path).replace(/\.(sldprt|sldasm|slddrw)$/i,'');
-function cadPeers(entries,file){const stem=stemName(file.p);return entries.filter(x=>x!==file&&stemName(x.p)===stem&&cadKind(x.p)!==cadKind(file.p));}
-function relatedProjects(owner,file){
- const name=baseName(file.p),code=(file.code||'').trim().toUpperCase();
- return db.projects.filter(p=>p!==owner&&!p.demo&&(p.codes||[]).some(x=>(code&&x.code&&x.code.trim().toUpperCase()===code)||baseName(x.p)===name));
+function grouped(items,key){
+ const map=new Map();
+ for(const item of items){const id=key(item);if(!id)continue;if(!map.has(id))map.set(id,[]);map.get(id).push(item)}
+ return map;
 }
+function cadPeers(entries,file,index=grouped(entries,x=>stemName(x.p))){
+ return (index.get(stemName(file.p))||[]).filter(x=>x!==file&&cadKind(x.p)!==cadKind(file.p));
+}
+const codeKey=f=>(f.code||'').trim().toUpperCase();
+function projectMatches(owner){
+ const items=db.projects.filter(p=>p!==owner&&!p.demo).flatMap(p=>(p.codes||[]).map(f=>({p,f})));
+ const names=grouped(items,x=>baseName(x.f.p)),codes=grouped(items,x=>codeKey(x.f));
+ return file=>[...new Set([...(names.get(baseName(file.p))||[]),...(codes.get(codeKey(file))||[])].map(x=>x.p))];
+}
+const relatedProjects=(owner,file)=>projectMatches(owner)(file);
 function rememberSharedDecision(file,mode){
  const p=proj();p.sharedDecisions??={};p.sharedDecisions[file.id||file.p]={mode,time:now(),file:file.p,projects:relatedProjects(p,file).map(x=>x.id)};
 }
@@ -319,9 +341,9 @@ const engineeringLabel=(list,key)=>list.find(x=>x[0]===key)?.[1]||key||'未填�
 const releaseChecks=[['model','模型已重建，特征树和材料无错误'],['references','装配体外部引用已核对'],['drawing','工程图、标题栏和版本标记已核对'],['bom','BOM、材料和制造要求已核对'],['owner','项目负责人已确认发布范围']];
 function details(){
  const c=current(),p=proj(),b=branch(c.b),r=p.reviews.find(r=>r.ref===c.id),pub=p.releases.find(r=>r.ref===c.id);
- const foot=(p.demo?btn('demo','操作演练','demo'):btn('copy','取出副本','copy'))+btn('toggleBookmark',p.bookmarks?.includes(c.id)?'取消关键节点':'标为关键节点','tag','small')+
+ const foot=(p.demo?btn('demo','操作演练','demo'):btn('copy','取出副本','copy'))+
  (c.b==='main'?btn('check','审核与发布','tag','primary'):r?.status==='待审核'?btn('check','查看审核','check','primary'):!r&&!c.auto?btn('apply','申请合并','merge','primary'):btn('file','版本文件','file','primary'));
- $('detail').innerHTML=`<div class="dhead row between"><h3>版本详情</h3>${btn('meetingOpen','版本对比','meeting','link small',c.id)}<span class="mono muted">${esc(c.id)}</span></div><div class="scroll padded">
+ $('detail').innerHTML=`<div class="dhead row between"><h3 class="mono">${esc(c.id)}</h3><button class="icon-btn marker ${p.bookmarks?.includes(c.id)?'marked':''}" data-act="toggleBookmark" aria-pressed="${!!p.bookmarks?.includes(c.id)}" title="${p.bookmarks?.includes(c.id)?'取消关键节点':'标为关键节点'}">${icon('tag')}关键节点</button>${btn('meetingOpen','版本对比','meeting','link small',c.id)}</div><div class="scroll padded">
  <div class="row wrap">${tag(b.name,'','tree')}${r?tag(r.status,r.status==='已合入'?'good':'amber'):''}${pub?tag(pub.name,'good','tag'):''}</div>
  <h2>${esc(c.title)}</h2><small>${esc(c.user)}　·　${new Date(c.time).toLocaleString('zh-CN',{hour12:false})}</small>
  ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+btn('nasShare','共享此版本到 NAS','nas','small link')}
@@ -337,18 +359,24 @@ function details(){
 async function filesPage(v){
  const p=proj(),c=current();
  $('page').innerHTML=topBar(c.id+'  /  '+c.title,btn('tree','返回历史','tree')+(p.demo?'':btn('copy','取出副本','copy','primary')))+
- `<div class="pane timeline grow"><div class="toolbar"><div class="find">${icon('search')}<input type="search" id="findFile" placeholder="查找文件或编码"></div><select id="fileTypeFilter" aria-label="文件类型"><option value="">全部类型</option><option value="part">零件</option><option value="assembly">装配体</option><option value="drawing">工程图</option></select><div class="grow"></div><small>${c.count} 个文件　·　${size(c.bytes)}</small></div><div class="scroll" id="fileRows">${empty('正在读取清单…')}</div></div>`;
+ `<div class="pane timeline grow"><div class="toolbar"><div class="find">${icon('search')}<input type="search" id="findFile" placeholder="查找文件或编码"></div><select id="fileTypeFilter" aria-label="文件类型"><option value="">全部类型</option><option value="part">零件</option><option value="assembly">装配体</option><option value="drawing">工程图</option></select><div class="grow"></div><small id="fileCounter"></small></div><div class="scroll" id="fileRows">${empty('正在读取清单…')}</div></div>`;
  const entries=p.demo?p.files:await rpc('files',refOf(c));
  if(v!==versionOfView)return;
  const codes=new Map(p.codes.map(x=>[x.p,x]));
  codeFiles=entries.map(f=>({...f,...codes.get(f.p)}));
+ const matchProject=projectMatches(p),stems=grouped(codeFiles,x=>stemName(x.p));
  const draw=()=>{
-  const q=$('findFile').value.toLowerCase(),kind=$('fileTypeFilter').value;
-  $('fileRows').innerHTML=`<table class="table"><thead><tr><th>文件 / 相对路径</th><th>自定义编码</th><th>关联项目</th><th>关联 CAD</th><th>大小</th><th>操作</th></tr></thead><tbody>${codeFiles.map((f,i)=>{
+  const q=$('findFile').value.trim().toLowerCase(),kind=$('fileTypeFilter').value;
+  let visible=0,bytes=0;
+  $('fileRows').innerHTML=`<table class="table filetable"><thead><tr><th>文件 / 相对路径</th><th>自定义编码</th><th>关联项目</th><th>关联 CAD</th><th>大小</th><th>操作</th></tr></thead><tbody>${codeFiles.map((f,i)=>{
    if((kind&&cadKind(f.p)!==kind)||![f.p,f.id,f.code].join(' ').toLowerCase().includes(q))return '';
-   const related=relatedProjects(p,f),decision=p.sharedDecisions?.[f.id||f.p],peers=cadPeers(codeFiles,f);
+   visible++;bytes+=f.size;
+   const related=matchProject(f),decision=p.sharedDecisions?.[f.id||f.p],peers=cadPeers(codeFiles,f,stems);
    return `<tr><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${btn('code',f.code||'设置编码','','link',i)}</td><td>${related.length?btn('sharedImpact',decision?.mode==='clone'?'待另存为新件':related.length+' 个关联项目','clock','small amber',i):tag('本项目','gray')}</td><td>${peers.length?btn('cadLinks',peers.length+' 个关联文件','merge','small',i):tag('未发现','gray')}</td><td style="white-space:nowrap">${size(f.size)}</td><td>${btn('focus','文件历史','tree','small',i)}</td></tr>`
   }).join('')}</tbody></table>`;
+  $('fileCounter').textContent=`${visible} / ${entries.length} 个文件 · ${size(bytes)}`;
+  if(!visible)$('fileRows').innerHTML=empty('没有符合条件的文件')+'<div class="empty">'+btn('clearFiles','清除筛选','close')+'</div>';
+  $('fileRows').scrollTop=0;
  };
  $('findFile').oninput=draw;$('fileTypeFilter').onchange=draw;draw()
 }
@@ -491,11 +519,12 @@ function settings(){
  ${field('间距','<select id="density"><option value="compact">紧凑</option><option value="standard">标准</option><option value="relaxed">宽松</option></select>')}
  </div><small>本机存档　${esc(env.home)}</small><p class="hint">快捷操作　Ctrl+K 打开快捷键，F5 检查变更，Ctrl+Shift+R 返回历史并刷新，Ctrl+Shift+V 提交当前版本。</p>`,btn('openData','存档目录','file','link small')+btn('shortcuts','快捷键','','link small')+btn('license','组件许可','','link small')+'<div class="grow"></div>'+confirmButtons('prefs','保存设置'));
  $('work').onchange=()=>$('workpath').textContent=p.demo?'当前为示例项目。导入本机项目后可定时检查文件。':branch($('work').value).path;
- $('work').onchange();$('owner').value=ownerOf(p);$('codePattern').value=p.codePattern||'';setSkinFields(s)
+ $('work').onchange();$('owner').value=ownerOf(p);$('codePattern').value=p.codePattern||'';setSkinFields(s);
+ for(const k of ['mode','accent','background','font','density'])$(k).oninput=()=>skin(formSkin())
 }
 function setSkinFields(s){
  if(s.format!=='PartTree.Skin.1'||!['system','light','dark'].includes(s.mode)||![12,13,14,16].includes(+s.font)||!['compact','standard','relaxed'].includes(s.density)||![s.background,s.accent].every(x=>/^#[0-9a-f]{6}$/i.test(x)))throw Error('不支持的皮肤文件，请检查格式。');
- for(const k of ['mode','accent','background','font','density'])$(k).value=s[k]
+ for(const k of ['mode','accent','background','font','density'])$(k).value=s[k];skin(formSkin())
 }
 function formSkin(){return {format:'PartTree.Skin.1',mode:$('mode').value,accent:$('accent').value,background:$('background').value,font:+$('font').value,density:$('density').value}}
 async function action(a,id){
@@ -505,7 +534,7 @@ async function action(a,id){
  if(!db||document.body.classList.contains('locked'))return;
  if(a==='account'||a==='signOut'||a.startsWith('feedback'))return communityAction(a,id);
  const p=proj(),c=current(),m=branch('main');
- if(Object.hasOwn(sections,a)){closeModal();if(a==='meeting')chooseMeeting();if(a==='tree'){query=filter=focusFile=''}page=a;render();return}
+ if(Object.hasOwn(sections,a)){closeModal();if(a==='meeting')chooseMeeting();if(a==='tree'){query=filter=focusFile='';bookmarkOnly=false}page=a;render();return}
  if(a.startsWith('meeting'))return meetingAction(a,id);
  if(a.startsWith('nas')||(page==='nas'&&a==='refresh'))return nasAction(a,id);
  switch(a){
@@ -514,7 +543,7 @@ async function action(a,id){
  case 'shortcuts':shortcutModal();break;
  case 'engineering':engineeringModal();break;
  case 'engineeringReview':closeModal();page='check';render();break;
- case 'engineeringFiles':closeModal();page='file';render();break;
+ case 'engineeringFiles':closeModal();selected=work().head;page='file';render();break;
  case 'license':modal('PartTree 0.4.0 · 第三方组件','<h3>'+esc(env.gitVersion||'Git for Windows 未安装')+'</h3><h3>Microsoft WebView2 SDK</h3><pre style="white-space:pre-wrap;font-size:12px">'+esc(await rpc('license'))+'</pre>',btn('cancel','关闭'));break;
  case 'git':await openLog();break;
  case 'githubSettings':await githubSettings();break;
@@ -541,15 +570,15 @@ async function action(a,id){
    toast('已复制 '+real.length+' 个项目，当前使用手动检查。')
   });break
  }
- case 'switchWork':modal('切换工作分支','<p class="hint">切换后将检查所选分支的工作目录。其他目录保持原样，主线通过审核更新。</p>'+p.branches.slice(1).map(b=>{const s=branchWorkStatus(p,b);return `<button data-act="activateWork" data-id="${esc(b.id)}" class="option ${b.id===p.work?'chosen':''}"><div class="grow"><b>${esc(b.name)}　·　${esc(b.head)}</b><small>${esc(b.path||'示例分支')}　·　${s.count} 个版本　·　${s.pending?'待审核 '+s.pending+' 项':s.autos?'自动版本 '+s.autos+' 个':'已同步'}</small></div>${icon(b.id===p.work?'ok':'right')}</button>`}).join(''),btn('cancel','取消'));break;
+ case 'switchWork':modal('切换工作分支','<p class="hint">切换后将检查所选分支的工作目录。其他目录保持原样，主线通过审核更新。</p>'+p.branches.slice(1).map(b=>{const s=branchWorkStatus(p,b);return `<button data-act="activateWork" data-id="${esc(b.id)}" class="option ${b.id===p.work?'chosen':''}"><div class="grow"><b>${esc(b.name)}　·　${esc(b.head)}</b><small>${esc(b.path||'示例分支')}　·　${s.count} 个本地版本</small><small>${s.stale?'主线已更新':'基于当前主线'}${s.pending?' · 待审核 '+s.pending+' 项':''}${s.autos?' · 待整理 '+s.autos+' 个':''}</small></div>${icon(b.id===p.work?'ok':'right')}</button>`}).join(''),btn('cancel','取消'));break;
  case 'activateWork':p.work=id;await persist();closeModal();resetView();render();break;
  case 'preset':setSkinFields(presets[id]);break;
  case 'skinIn':{const s=await rpc('skinIn');if(s)setSkinFields(JSON.parse(s));break}
  case 'skinOut':if(await rpc('skinOut',{value:JSON.stringify(formSkin(),null,2)}))$('formerr').textContent='已导出皮肤文件。';break;
  case 'prefs':{
   if(!$('interval').checkValidity()||!$('interval').value)throw Error('间隔需为 5 至 3600 秒的整数。');
+  const pattern=$('codePattern').value.trim();await codeRule(pattern);
   const changed=p.work!==$('work').value;p.work=$('work').value;p.auto=$('auto').checked;
-  const pattern=$('codePattern').value.trim();if(pattern){try{new RegExp(pattern)}catch(e){throw Error('自定义编码正则无效。')}}
   db.interval=+$('interval').value;db.tray=$('tray').checked;p.owner=$('owner').value;p.codePattern=pattern;db.skin=formSkin();await persist();await preferences();closeModal();if(changed)resetView();render();toast('设置已保存');break
  }
  case 'openData':await rpc('openDir');break;
@@ -566,21 +595,22 @@ async function action(a,id){
  case 'node':selected=id;graph();break;
  case 'bookmarks':bookmarkOnly=!bookmarkOnly;graph();{const button=document.querySelector('[data-act=bookmarks]');if(button)button.innerHTML=icon('tag')+(bookmarkOnly?'显示全部':'关键节点')}break;
  case 'toggleBookmark':{p.bookmarks??=[];if(p.bookmarks.includes(c.id))p.bookmarks=p.bookmarks.filter(x=>x!==c.id);else p.bookmarks.push(c.id);await persist();render();toast(p.bookmarks.includes(c.id)?'已标记为关键节点':'已取消关键节点');break}
- case 'focus':focusFile=codeFiles[id].p;filter=query='';page='tree';render();break;
- case 'clearFile':focusFile=filter=query='';render();break;
+ case 'focus':bookmarkOnly=false;focusFile=codeFiles[id].p;filter=query='';page='tree';render();break;
+ case 'clearFile':bookmarkOnly=false;focusFile=filter=query='';render();break;
  case 'show':resetView();selected=id;render();$('list')?.querySelector('.sel')?.scrollIntoView({block:'nearest'});break;
  case 'copy':{
   const v=await wait('正在校验并取出文件…',()=>rpc('copy',refOf(c)));
   if(v)modal('已取出 '+c.id+' 的副本','<div class="note">'+esc(v.path)+'</div><p class="hint">目录结构已保留。请在 SolidWorks 中核对装配体和工程图的外部引用。</p>',btn('cancel','完成','','primary'));
   break
  }
+ case 'clearFiles':$('findFile').value='';$('fileTypeFilter').value='';$('findFile').oninput();$('findFile').focus();break;
  case 'code':{
   const f=codeFiles[id];actionId=id;
   modal('文件编码','<b>'+esc(f.p)+'</b><div class="note">内部编码　'+esc(f.id)+'</div>'+field('自定义编码',`<input type="text" maxlength="60" id="title" value="${esc(f.code)}">`)+(p.codePattern?'<p class="hint">当前项目规则　'+esc(p.codePattern)+'</p>':'')+'<p class="hint">编码仅保存到本机索引。修改编码不会更改文件名、路径或 SolidWorks 属性。移动或重命名会按新文件登记。</p>',confirmButtons('codeOK','保存编码'));break
  }
  case 'codeOK':{
   const value=$('title').value.trim(), f=codeFiles[actionId];
-  if(value&&!codeRule(p,value))throw Error('编码不符合当前项目正则规则。');
+  if(value&&!await codeRule(p.codePattern,value))throw Error('编码不符合当前项目正则规则。');
   if(value&&p.codes.some(x=>x.id!==f.id&&x.code.toUpperCase()===value.toUpperCase()))throw Error('项目中已有相同编码。');
   p.codes.find(x=>x.id===f.id).code=value;await persist();closeModal();render();break
  }
@@ -635,6 +665,11 @@ document.addEventListener('click',e=>{const b=e.target.closest('button[data-act]
 document.addEventListener('keydown',e=>{
  if(!db||document.body.classList.contains('locked'))return;
  const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();
+ if(e.defaultPrevented||e.isComposing||e.altKey)return;
+ if($('dialog').open||busy||saving||e.target.closest?.('input,textarea,select,[contenteditable]')){
+  if(e.key==='F5'||(mod&&['k','r'].includes(key)))e.preventDefault();
+  return
+ }
  if(mod&&key==='k'){e.preventDefault();run(()=>action('shortcuts'));return}
  if(mod&&e.shiftKey&&key==='r'){e.preventDefault();run(async()=>{page='tree';resetView();render();await action('refresh')});return}
  if(mod&&e.shiftKey&&key==='v'&&!$('dialog').open&&page==='tree'){e.preventDefault();run(()=>action('commit'));return}
