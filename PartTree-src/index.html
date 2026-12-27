@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; img-src data: blob:; style-src 'unsafe-inline'; frame-src 'self' about:; form-action 'none'; object-src 'none'; base-uri 'none'">
+<title>PartTree</title>
+<style>/*styles*/</style>
+</head>
+<body class="locked">
+<section id="gate" aria-label="登录 PartTree"><div class="loginPanel">正在检查 GitHub 登录状态…</div></section>
+<aside id="rail">
+ <div class="brand">
+  <svg viewBox="0 0 36 36" width="34" height="34" fill="none" aria-hidden="true">
+   <path d="m18 2 16 8.4L18 19 2 10.4Z" fill="#9fcaff"/><path d="M2 15.3 18 24l16-8.7v5.4l-16 8.6-16-8.6Z" fill="#5f9aff"/><path d="M2 25.3 18 34l16-8.7" stroke="#cbe7ff" stroke-width="2.6" stroke-linejoin="round"/>
+  </svg><b>PartTree</b><small>0.4.0</small>
+ </div>
+ <div id="switcher"></div>
+ <div class="navtitle">项目工作区</div><nav id="nav"></nav>
+ <div class="stretch"></div>
+ <div class="lower"><button data-act="demo"></button><button data-act="feedback"></button><button data-act="settings"></button></div>
+ <div class="identity"><button id="accountBtn" data-act="account" title="GitHub 账号与退出登录"><span id="avatar"></span><span class="grow"><b id="user"></b><small id="accountState"></small></span></button><button class="icon-btn" data-act="exit" title="完全退出"></button></div>
+</aside>
+<main>
+ <header><div id="crumb" class="row grow"></div><div class="row muted" id="last"></div><button class="subtle" id="refresh" data-act="refresh"></button></header>
+ <section id="page"></section>
+</main>
+<dialog id="dialog"></dialog>
+<div id="toast" role="status" hidden></div>
+<div id="busy" hidden><div><i></i><span></span></div></div>
+<script>
+const resource = {tasks:"__TASKS__",demo:"__DEMO__"};
+/*app*/
+/*testing*/
+</script></body></html>

@@ -1,0 +1,24 @@
+# Keep local previews, private notes, builds and CAD data out of this public repo.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/PartTree-模块扩展说明.md
+!/PartTree-NAS-试用说明.md
+!/本地测试-PartTree.mjs
+!/PartTree-src/
+/PartTree-src/*
+!/PartTree-src/*.cs
+!/PartTree-src/*.ps1
+!/PartTree-src/*.js
+!/PartTree-src/*.css
+!/PartTree-src/*.html
+!/PartTree-src/app.manifest
+!/皮肤方案/
+/皮肤方案/*
+!/皮肤方案/工程蓝.json
+!/皮肤方案/石墨橙.json
+!/皮肤方案/松石绿.json
+*.local.*
+*.user.*
+*.env

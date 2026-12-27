@@ -1,0 +1,187 @@
+(async()=>{
+ const passed=[], delay=n=>new Promise(resolve=>setTimeout(resolve,n)),errors=[];
+ const test=(bool,name)=>{if(!bool)throw Error(name);passed.push(name)};
+ const screen=name=>rpc('screen',{name});
+ async function until(fn){for(let i=0;i<160;i++){if(fn())return;await delay(50)}throw Error('等待超时 '+String(fn))}
+ function report(ok,e){return rpc('finish',{ok:ok?'yes':'no',value:JSON.stringify({ok,passed,errors,error:e?String(e)+'\n'+e.stack:null},null,2)})}
+ window.addEventListener('error',e=>errors.push(e.message));
+ window.addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));
+ try{
+  await ready;
+  const mock=mode=>rpc('sessionTest',mode==null?{}:{mode});
+  const deniedRpc=async (cmd,data={})=>{try{await rpc(cmd,data);return false}catch{return true}};
+  const signIn=async name=>{$('loginName').value=name;await action('signIn')};
+  test(!!$('loginName')&&await deniedRpc('init')&&await deniedRpc('feedbackList')&&await deniedRpc('nasList'),'首次登录前拦截项目、反馈和 NAS 访问');
+  await screen('login');
+  await mock('offline');await signIn('test-member');
+  test(!!$('loginName')&&await deniedRpc('init'),'首次登录断网不能进入项目');
+  await mock('');await signIn('test-member');
+  test(env.user==='test-member'&&$('user').textContent===env.user,'GitHub 账号作为操作身份');
+  const replay=await mock('offline');
+  test(replay.remembered===env.user&&replay.offline,'已验证账号断网可恢复');
+  await mock('');
+  await action('feedback');
+  test($('dialog').innerText.includes('Wdxka/PartTree')&&$('dialog').innerText.includes('公开'),'反馈目标与公开范围明示');
+  let invalid=false;try{await action('feedbackSend')}catch(e){invalid=e.message.includes('标题')}
+  test(invalid&&(await mock()).posts===0,'空反馈不能发送');
+  $('feedbackTitle').value='列表切换后未刷新';$('feedbackDetail').value='切换分支后仍显示上一分支的记录。\n希望切换时自动刷新。';
+  await screen('feedback');
+  const draftId=reportKey;
+  await action('feedbackSave');
+  await syncReports();
+  test((await mock()).posts===0&&(await rpc('feedbackList'))[0].state==='draft','存草稿不外发');
+  await action('feedback');await action('feedbackList');await action('feedbackEdit',draftId);
+  const details=$('feedbackDetail').value;
+  await Promise.all([action('feedbackSend'),action('feedbackSend')]);
+  const published=await mock();
+  test(published.posts===1&&published.title==='[Bug] 列表切换后未刷新'&&published.body===details+'\n\n---\nPartTree '+env.appVersion,'Bug 防重复发送且正文无项目、账号和 NAS 信息');
+  test(await rpc('feedbackOpen',{reportId:draftId})==='https://github.com/Wdxka/PartTree/issues/1001','Issue 地址与已确认编号匹配');
+  await rpc('feedbackSend',{reportId:draftId,type:'feature',title:'重复',detail:'重复'});
+  test((await mock()).posts===1,'已确认编号不能二次提交');
+  closeModal();
+  async function feature(mode){
+   await mock(mode);await action('feedback');document.querySelector('[name=feedbackType][value=feature]').click();
+   $('feedbackTitle').value='增加筛选';$('feedbackDetail').value='按提交人过滤';
+   const reportId=reportKey;await action('feedbackSend');return reportId
+  }
+  const waiting=await feature('offline');closeModal();
+  test((await mock()).posts===1&&(await rpc('feedbackGet',{reportId:waiting})).item.state==='queued','断网排队，发送前先核验身份');
+  await mock('');await syncReports();await syncReports();
+  test((await mock()).posts===2&&(await mock()).title==='[功能建议] 增加筛选','恢复连接后自动补发一次功能建议');
+  const held=await feature('offline');await action('feedbackHold',held);closeModal();await mock('');await syncReports();
+  test((await mock()).posts===2&&(await rpc('feedbackGet',{reportId:held})).item.state==='draft','撤回待发消息后不再补发');
+  const uncertain=await feature('unknown');closeModal();await mock('');await syncReports();
+  test((await mock()).posts===3&&(await rpc('feedbackGet',{reportId:uncertain})).item.state==='unknown','提交结果不确定时禁止自动重发');
+  const refused=await feature('forbidden');closeModal();await mock('');await syncReports();
+  test((await mock()).posts===4&&(await rpc('feedbackGet',{reportId:refused})).item.state==='failed','权限拒绝保留记录，不循环重试');
+  await action('feedbackList');await screen('feedback-history');closeModal();
+  const originalHome=env.home;
+  await action('account');await action('signOut');
+  test(!!$('loginName')&&!db&&!(await mock()).remembered&&await deniedRpc('init'),'退出登录锁定客户端，清除身份恢复记录');
+  await signIn('other-member');
+  test(env.home!==originalHome&&(await rpc('feedbackList')).length===0&&await deniedRpc('feedbackGet',{reportId:draftId}),'不同 GitHub 账号分离项目和反馈记录');
+  await feature('unauthorized');
+  test(!!$('loginName')&&await deniedRpc('init')&&(await mock('')).posts===4,'授权失效后停止发送并要求重新登录');
+  await signIn('test-member');
+  test(env.home===originalHome&&(await rpc('feedbackList')).length===5,'重新登录原账号恢复反馈记录');
+  test(document.querySelectorAll('.commit').length===9,'示例分支与历史节点');
+  await screen('home');
+  await action('file');await until(()=>$('fileRows')?.querySelector('td'));test(codeFiles.length===7,'文件清单');
+  await action('code','0');$('title').value=codeFiles[1].code;
+  let denied=false;try{await action('codeOK')}catch(e){denied=e.message.includes('相同编码')}
+  test(denied,'项目内重复编码拦截');closeModal();
+  await action('tasks');const taskDoc=()=>document.querySelector('iframe').contentDocument;
+  await until(()=>taskDoc()?.querySelector('.card')&&proj().tasks?.tasks?.length>1);
+  await screen('tasks');
+  const count=proj().tasks.tasks.length;
+  taskDoc().getElementById('create').click();taskDoc().querySelector('input[name=title]').value='紧固件检查';
+  taskDoc().querySelector('form').requestSubmit();await until(()=>proj().tasks.tasks.length>count);await delay(180);
+  test(proj().tasks.tasks.at(-1).title==='紧固件检查','任务页面新建任务与父窗口持久化');
+  const taskButton=t=>Array.from(taskDoc().querySelectorAll('button')).find(b=>b.textContent===t);
+  const setMember=name=>{const el=taskDoc().getElementById('member');el.value=name;el.dispatchEvent(new Event('change'))};
+  const source=()=>proj().tasks.tasks.find(t=>t.id==='T-003');
+  const xp=source().rewardXp;
+  for(const result of ['declined','accepted']){
+   taskDoc().querySelector('dialog').close();setMember('设计师 A');
+   Array.from(taskDoc().querySelectorAll('.card')).find(b=>b.innerText.includes('调整下壳卡槽')).click();
+   taskButton('申请交换').click();
+   taskDoc().querySelector('select[name=other]').value='T-004';
+   taskDoc().querySelector('form').requestSubmit();
+   await until(()=>proj().tasks.swaps.some(r=>r.state==='pending'));await delay(100);
+   if(source().assignee!=='设计师 A')throw Error('未同意即交换');
+   taskDoc().querySelector('dialog').close();setMember('设计师 B');
+   taskButton('查看交换申请').click();taskButton(result==='accepted'?'确认交换':'拒绝交换').click();
+   await until(()=>proj().tasks.swaps.some(r=>r.state===result));await delay(100);
+   test(source().parentId==='T-001'&&source().rewardXp===xp&&source().assignee===(result==='accepted'?'设计师 B':'设计师 A'),result==='accepted'?'双方确认后交换，保留父任务与经验':'拒绝交换，保留原执行人');
+  }
+  await action('demo');await until(()=>taskDoc()?.getElementById('rr-scene')?.childNodes.length>0);
+  await screen('assembly');taskDoc().getElementById('demo-tab-branch').click();
+  test(!taskDoc().getElementById('demo-branch').hidden,'装配预览与分支演练切换');
+  await screen('exercise');
+  await action('check');await action('reject','first');
+  denied=false;try{await action('rejectOK')}catch(e){denied=e.message.includes('必填')}
+  test(denied&&proj().reviews[0].status==='待审核','空白驳回理由拦截');
+  $('title').value='复核上壳孔位';await action('rejectOK');
+  test(proj().tasks.tasks.at(-1).reason==='复核上壳孔位','驳回自动产生待办');
+  await action('tree');await action('import');await action('importOK');
+  test(current().user===env.user,'实际项目采用 GitHub 登录名记录版本作者');
+  test(!proj().demo&&current().count===2,'导入中文子目录与临时文件过滤');
+  test(/^[a-f0-9]{40}$/.test(oidOf(current()))&&gitCache.get(proj().id)?.heads?.main==='R01','初始化本地 Git 仓库与主线');
+  const firstId=oidOf(current());
+  await action('file');await until(()=>$('fileRows')?.querySelector('td'));test(codeFiles.length===2,'按 Git 提交读取机械文件清单');await action('tree');
+  await action('refresh');test(proj().commits.length===1,'无变化不增版');
+  await rpc('prefs',{tray:'yes',interval:5});
+  await rpc('mutate');await until(()=>proj().commits.length===2&&!watching);
+  await preferences();test(proj().commits.length===2&&current().changes.length===1,'实际轮询自动版本与差异清单（5 秒）');
+  await screen('local');
+  await action('commit');$('title').value='确认孔位';await action('sendCommit');
+  const first=proj().reviews[0].id;
+  await action('new');$('title').value='试装分支';await action('newOK');closeModal();
+  test(work().path.includes('copies')&&work().head==='S02','新分支建立独立工作副本');
+  await action('switchWork');await action('activateWork','a');
+  test(work().name==='个人设计'&&work().path.endsWith('fixture'),'工作分支切换');
+  await action('check');await action('approve',first);
+  test($('dialog').textContent.includes('送审修改')&&$('dialog').textContent.includes('上壳.SLDPRT')&&!!$('dialog').querySelector('[data-act=approveOK]'),'审核以 Git 共同版本核对送审改动');
+  await action('approveOK');
+  test(branch('main').head==='R02'&&!proj().releases.length,'合入与发布分开');
+  await action('release');$('title').value='V1.0';await action('releaseOK');
+  test(proj().releases[0].ref==='R02','锁定正式版本');
+  await action('show','R02');await action('git');
+  const log=gitCache.get(proj().id);
+  test(log.parents.R02.join(',')==='R01,S02'&&log.heads.main==='R02','从 Git 读取双父合并和主线指向');
+  test(log.refs['refs/tags/release/0001']===db.git[proj().id]['release/0001']&&db.git[proj().id].R01===firstId,'Git 正式发布标签与历史不可变');
+  await screen('git');closeModal();
+  await action('git');await action('githubSettings');$('githubRemote').value='https://example.com/wrong.git';denied=false;try{await action('githubSave')}catch(e){denied=e.message.includes('github.com')}
+  test(denied&&$('dialog').open,'GitHub 非法仓库地址拦截');$('githubRemote').value='https://github.com/example/parttree.git';await action('githubSave');
+  const gh=await rpc('githubInfo',{project:proj().id});test(gh.remote==='https://github.com/example/parttree.git','GitHub 仓库地址本机持久化');closeModal();
+  await rpc('moduleFixture');env.modules=await rpc('modules');test(env.modules.length===1&&env.modules[0].id==='demo-board','扩展模块清单读取');render();await action('modules');test($('page').textContent.includes('测试看板'),'扩展模块页面显示');await action('moduleOpen','demo-board');await until(()=>$('page').querySelector('iframe'));test($('page').querySelector('iframe').getAttribute('sandbox')==='allow-scripts','扩展模块使用沙箱 iframe');await action('tree');
+  await action('nas');await until(()=>!nasView.loading);
+  const savedAddress=env.nas;env.nas='';await nasPage();
+  test($('page').innerText.includes('尚未配置 NAS'),'未配置 NAS 时提示设置地址');
+  env.nas=savedAddress;await nasPage();
+  test(!nasView.error&&nasView.rows.length===0,'NAS 列表初次只读访问');
+  const nasFixture=await rpc('nasAddressFixture');
+  await action('nasAddress');await screen('nas-address');$('nasAddressInput').value='相对路径';
+  denied=false;try{await action('nasAddressSave')}catch(e){denied=e.message.includes('绝对路径')}
+  test(denied&&env.nas!== '相对路径' && $('dialog').open,'无效 NAS 地址拦截并保留原配置');
+  $('nasAddressInput').value=nasFixture.empty;await action('nasAddressSave');await until(()=>!nasView.loading);
+  test(env.nas===nasFixture.empty&&!nasView.error&&nasView.rows.length===0,'切换到新 NAS 地址后清空旧列表');
+  const reread=await rpc('nasAddressReload');test(reread===nasFixture.empty,'NAS 地址本机持久化回读');
+  await action('nasAddress');$('nasAddressInput').value=nasFixture.shared;await action('nasAddressSave');await until(()=>!nasView.loading);
+  test(env.nas===nasFixture.shared&&!nasView.error&&nasView.rows.length===0,'切回共享地址后保持空列表状态');
+  await action('nasCheck');test($('dialog').textContent.includes('基础检查通过'),'隔离子目录读写与独占探测');closeModal();
+  await action('nasShare');test($('dialog').textContent.includes('确认共享')&&nasView.rows.length===0,'选择已提交的 R02，确认前没有上传');
+  await action('nasSend');await until(()=>!nasView.loading);
+  test(nasView.rows.length===1&&nasView.rows[0].record.version==='R02'&&nasView.rows[0].record.oid===oidOf(current()),'共享版本与 Git 提交绑定');
+  await screen('nas');
+  await action('nasShare');await action('nasSend');await until(()=>!nasView.loading);
+  test(nasView.rows.length===1&&nasView.rows[0].record.count===2,'重复上传共享记录去重');
+  await rpc('nasOffline');
+  await reloadNas(true);
+  test(!!nasView.error&&nasView.rows.length===1&&$('nasInfo').textContent.includes('缓存')&&document.querySelector('[data-act=nasTake]').disabled,'共享目录不可用时保留缓存并禁止取出');
+  await screen('offline');
+  await rpc('nasOnline');
+  await reloadNas(true);
+  test(!nasView.error&&nasView.rows.length===1&&!document.querySelector('[data-act=nasTake]').disabled,'共享目录恢复后刷新并允许取用');
+  await action('nasTake',nasView.rows[0].id);test($('dialog').textContent.includes('已取出 R02')&&current().id==='R02','共享副本取出与原工作分支隔离');closeModal();
+  await action('show','R01');await action('copy');test($('dialog').textContent.includes('已取出'),'历史版本取出');closeModal();
+  await action('settings');await action('preset','2');await action('prefs');
+  test(document.documentElement.classList.contains('dark'),'皮肤切换');
+  await screen('dark');
+  await action('show','R01');await action('new');$('title').value='并行方案';await action('newOK');closeModal();
+  await rpc('diverge',{token:work().token});await action('commit');$('title').value='另一种开孔方案';await action('sendCommit');
+  await action('check');await action('approve',proj().reviews.at(-1).id);
+  test($('dialog').textContent.includes('1 个双方改动')&&$('dialog').textContent.includes('上壳.SLDPRT')&&!$('dialog').querySelector('[data-act=approveOK]')&&branch('main').head==='R02','Git 共同版本识别同一零件两种改动，保护主线');
+  await screen('conflict');closeModal();
+  const disk=JSON.parse((await rpc('init')).state);
+  test(disk.projects[1].releases[0].ref==='R02'&&disk.projects[0].tasks.tasks.at(-1).reason==='复核上壳孔位','持久化回读与项目隔离');
+  await activate('sample');await action('show','S07');await action('apply');await action('check');
+  await action('approve',proj().reviews.at(-1).id);denied=false;try{await action('approveOK')}catch(e){denied=e.message.includes('主线已更新')}
+  test(denied&&branch('main').head==='R13','过期主线阻止合入');
+  closeModal();await action('tree');await rpc('narrow');await delay(180);
+  await screen('compact');
+  test(document.documentElement.scrollWidth===innerWidth&&$('page').scrollWidth===$('page').clientWidth,'窄窗口无水平溢出');
+  test(errors.length===0,'未捕获界面错误检查');
+  await report(true)
+ }catch(e){await report(false,e)}
+})();

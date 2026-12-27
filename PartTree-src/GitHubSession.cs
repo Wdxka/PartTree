@@ -1,0 +1,253 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace PartTree {
+    internal sealed class GitHubOfflineException : IOException {
+        public GitHubOfflineException(string message) : base(message) {}
+    }
+    internal sealed class GitHubUnknownException : IOException {
+        public GitHubUnknownException(string message) : base(message) {}
+    }
+
+    // Called serially on the desktop worker. Only identity metadata survives a restart.
+    internal sealed class GitHubSession {
+        const string OfflineMessage = "暂时无法连接 GitHub，请检查网络后重试。";
+        const string AuthMessage = "无法确认 GitHub 身份，请重新登录并核对账号。";
+        const string UnknownMessage = "无法确认反馈是否已提交，请先查看 GitHub Issues，避免重复提交。";
+        const string DeniedMessage = "GitHub 未接受反馈，请检查账号权限、提交内容或请求限制。";
+        const string UserUrl = "https://api.github.com/user";
+        const string IssueUrl = "https://api.github.com/repos/"+FeedbackStore.Repo+"/issues";
+        static readonly byte[] Purpose = Encoding.UTF8.GetBytes("PartTree.github.identity.v1");
+        readonly bool testing;
+        readonly string cache;
+        string token;
+        DateTime verifiedUntil;
+        public string Login { get; private set; }
+        public long UserId { get; private set; }
+        public bool Offline { get; private set; }
+        public string Remembered { get; private set; }
+        internal string TestMode = "";
+        internal int TestPosts;
+        internal string TestBody, TestTitle;
+        long rememberedId;
+
+        public GitHubSession(string home, bool testing) {
+            this.testing = testing;
+            cache = Path.Combine(home, testing ? "github-session.test" : "github-session.dpapi");
+            Login = Remembered = "";
+            try {
+                if (!File.Exists(cache) || new FileInfo(cache).Length > 16384) return;
+                var bytes = Convert.FromBase64String(File.ReadAllText(cache));
+                if (!testing) bytes = ProtectedData.Unprotect(bytes, Purpose, DataProtectionScope.CurrentUser);
+                var fields = Encoding.UTF8.GetString(bytes).Split('\n');
+                long id;
+                if (fields.Length != 2 || !Int64.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out id) || id <= 0) return;
+                Remembered = GitHubLink.Account(fields[0]);
+                rememberedId = id;
+            } catch (Exception) { /* Unreadable cache cannot establish an identity. */ }
+        }
+
+        void Reset() {
+            token = null;
+            Login = "";
+            UserId = 0;
+            Offline = false;
+        }
+        public void SignOut() {
+            Reset();
+            Remembered = "";
+            rememberedId = 0;
+            try { File.Delete(cache); File.Delete(cache + ".bak"); }
+            catch (Exception) { throw new IOException("无法清除本机登录记录，请检查目录权限。"); }
+        }
+        public void Resume() {
+            Reset();
+            if (Remembered == "") return;
+            Login = Remembered;
+            UserId = rememberedId;
+            try { Verify(); }
+            catch (GitHubOfflineException) { /* Only a previously verified identity may work offline. */ }
+            catch (IOException) { Reset(); }
+            catch (InvalidDataException) { Reset(); }
+            finally { token = null; }
+        }
+        public void SignIn(string login) {
+            login = GitHubLink.Account((login ?? "").Trim());
+            Reset();
+            if (!testing) Gcm(login, true);
+            Login = login;
+            if (String.Equals(login, Remembered, StringComparison.OrdinalIgnoreCase)) UserId = rememberedId;
+            try {
+                Verify();
+                var bytes = Encoding.UTF8.GetBytes(Login + "\n" + UserId.ToString(CultureInfo.InvariantCulture));
+                try {
+                    if (!testing) bytes = ProtectedData.Protect(bytes, Purpose, DataProtectionScope.CurrentUser);
+                    Store.Atomic(cache, Convert.ToBase64String(bytes));
+                } catch (Exception) { throw new IOException("本机登录记录保存失败，请检查目录权限。"); }
+                Remembered = Login;
+                rememberedId = UserId;
+            } catch { Reset(); throw; }
+            finally { token = null; }
+        }
+
+        static string Gcm(string login, bool browser) {
+            var exe = new [] {
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs")
+            }.Where(p => Path.IsPathRooted(p)).SelectMany(p => new [] {
+                Path.Combine(p, @"Git\mingw64\bin\git-credential-manager.exe"),
+                Path.Combine(p, @"Git\mingw64\libexec\git-core\git-credential-manager.exe")
+            }).FirstOrDefault(File.Exists);
+            if (exe == null) throw new IOException("未找到 Git Credential Manager，请安装 Git for Windows。");
+            try {
+                var start = new ProcessStartInfo(exe, browser ? "github login --browser --username " + login : "get") {
+                    WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                var env = start.EnvironmentVariables;
+                foreach (string k in env.Keys.Cast<string>().Where(x => x.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)
+                    || x.StartsWith("GCM_", StringComparison.OrdinalIgnoreCase)).ToArray()) env.Remove(k);
+                if (!browser) { env["GIT_TERMINAL_PROMPT"]="0"; env["GCM_INTERACTIVE"] = "never"; env["GCM_GUI_PROMPT"] = "false"; }
+                using (var proc = Process.Start(start)) {
+                    var output = proc.StandardOutput.ReadToEndAsync();
+                    var errors = proc.StandardError.BaseStream.CopyToAsync(Stream.Null);
+                    using (var input = proc.StandardInput) {
+                        if (!browser) input.Write("protocol=https\nhost=github.com\nusername=" + login + "\n\n");
+                    }
+                    if (!proc.WaitForExit(browser ? 180000 : 15000)) {
+                        try { proc.Kill(); } catch (Exception) {}
+                        throw new TimeoutException();
+                    }
+                    if (proc.ExitCode != 0 || !output.Wait(2000) || !errors.Wait(2000)) throw new InvalidOperationException();
+                    if (browser) return "";
+                    foreach (string line in output.Result.Split('\n')) {
+                        if (line.StartsWith("password=", StringComparison.Ordinal)) {
+                            string value = line.Substring(9).TrimEnd('\r');
+                            if (value.Length > 0 && value.All(c => c > 32 && c < 127)) return value;
+                        }
+                    }
+                }
+            } catch (Exception) { /* Never propagate helper output or credential data. */ }
+            throw new IOException(browser ? "GitHub 登录未完成，请重试浏览器授权。" : AuthMessage);
+        }
+
+        public void Verify() {
+            token = null;
+            if (Login == "") throw new IOException(AuthMessage);
+            try {
+                string name;
+                long id;
+                string secret = null;
+                if (testing) {
+                    if (TestMode == "offline") throw new GitHubOfflineException(OfflineMessage);
+                    if (TestMode == "unauthorized") throw new IOException(AuthMessage);
+                    name = Login;
+                    secret = "synthetic";
+                    using (var h = SHA256.Create())
+                        id = 1L + BitConverter.ToUInt32(h.ComputeHash(Encoding.ASCII.GetBytes(name.ToLowerInvariant())), 0);
+                } else {
+                    secret = Gcm(Login, false);
+                    var user = Request(secret, null);
+                    object account;
+                    name = GitHubLink.Account(user.TryGetValue("login", out account) ? account as string : null);
+                    id = Positive(user, "id");
+                }
+                if (id <= 0 || (UserId != 0 && id != UserId) || !String.Equals(name, Login, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException(AuthMessage);
+                Login = name;
+                UserId = id;
+                Offline = false;
+                token = secret;
+                verifiedUntil = DateTime.UtcNow.AddSeconds(60);
+            } catch (GitHubOfflineException) { Offline = true; throw; }
+            catch { Reset(); throw; }
+        }
+        static long Positive(Dictionary<string,object> result, string key) {
+            object value;
+            if (result == null || !result.TryGetValue(key, out value) || !(value is int || value is long)) return 0;
+            return Convert.ToInt64(value);
+        }
+        public int CreateIssue(string title, string body) {
+            var secret = token;
+            token = null;
+            if (Offline) throw new GitHubOfflineException(OfflineMessage);
+            if (Login == "" || UserId <= 0 || secret == null || DateTime.UtcNow > verifiedUntil)
+                throw new IOException(AuthMessage);
+            verifiedUntil = DateTime.MinValue;
+            if (testing) {
+                TestPosts++;
+                TestBody = body;
+                TestTitle = title;
+                if (TestMode == "forbidden") throw new IOException(DeniedMessage);
+                if (TestMode == "unknown") throw new GitHubUnknownException(UnknownMessage);
+                return 1000 + TestPosts;
+            }
+            var payload = Encoding.UTF8.GetBytes(Store.Json().Serialize(new { title, body }));
+            long number = Positive(Request(secret, payload), "number");
+            if (number <= 0 || number > Int32.MaxValue) throw new GitHubUnknownException(UnknownMessage);
+            return (int)number;
+        }
+
+        static Dictionary<string,object> Request(string secret, byte[] payload) {
+            bool post = payload != null;
+            try {
+                // Preserve system defaults, but enable TLS 1.2 on legacy Framework targets.
+                if ((int)ServicePointManager.SecurityProtocol != 0)
+                    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                var request = (HttpWebRequest)WebRequest.Create(post ? IssueUrl : UserUrl);
+                request.Method = post ? "POST" : "GET";
+                request.AllowAutoRedirect = false;
+                request.KeepAlive = false;
+                request.Timeout = request.ReadWriteTimeout = 15000;
+                request.UserAgent = "PartTree-Desktop";
+                request.Accept = "application/vnd.github+json";
+                request.Headers["X-GitHub-Api-Version"] = "2022-11-28";
+                request.Headers[HttpRequestHeader.Authorization] = "Bearer " + secret;
+                if (post) {
+                    request.ContentType = "application/json; charset=utf-8";
+                    request.ContentLength = payload.Length;
+                    request.AllowWriteStreamBuffering = false;
+                    using (var stream = request.GetRequestStream()) stream.Write(payload, 0, payload.Length);
+                }
+                using (var response = (HttpWebResponse)request.GetResponse()) {
+                    if ((int)response.StatusCode != (post ? 201 : 200)) throw new InvalidDataException();
+                    using (var stream = response.GetResponseStream())
+                    using (var data = new MemoryStream()) {
+                        var buffer = new byte[8192];
+                        int count;
+                        while ((count = stream.Read(buffer, 0, buffer.Length)) > 0) {
+                            if (data.Length + count > 1048576) throw new InvalidDataException();
+                            data.Write(buffer, 0, count);
+                        }
+                        var result = Store.Json().Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(data.ToArray()));
+                        if (result == null) throw new InvalidDataException();
+                        return result;
+                    }
+                }
+            } catch (WebException ex) {
+                using (var response = ex.Response as HttpWebResponse) {
+                    int status = response == null ? 0 : (int)response.StatusCode;
+                    if (status >= 400 && status < 500) throw new IOException(post ? DeniedMessage : AuthMessage);
+                    if (post) throw new GitHubUnknownException(UnknownMessage);
+                    if (status >= 500 || ex.Status == WebExceptionStatus.Timeout || ex.Status == WebExceptionStatus.ConnectFailure ||
+                        ex.Status == WebExceptionStatus.NameResolutionFailure || ex.Status == WebExceptionStatus.ProxyNameResolutionFailure ||
+                        ex.Status == WebExceptionStatus.SendFailure || ex.Status == WebExceptionStatus.ReceiveFailure ||
+                        ex.Status == WebExceptionStatus.ConnectionClosed) throw new GitHubOfflineException(OfflineMessage);
+                    throw new IOException(AuthMessage);
+                }
+            } catch (Exception ex) {
+                if (post) throw new GitHubUnknownException(UnknownMessage);
+                if (ex is IOException) throw new GitHubOfflineException(OfflineMessage);
+                throw new IOException(AuthMessage);
+            }
+        }
+    }
+}

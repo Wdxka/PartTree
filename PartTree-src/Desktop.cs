@@ -1,0 +1,434 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Drawing;
+using System.Windows.Forms;
+using System.Diagnostics;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Web.WebView2.WinForms;
+using Microsoft.Web.WebView2.Core;
+
+namespace PartTree {
+    sealed class Desktop : Form {
+        Store store;
+        GitVault gitVault;
+        NasStore nas;
+        int nasGeneration;
+        int networkBusyGeneration = -1;
+        bool networkBusy;
+        string legacy,home,root;
+        readonly GitHubSession account = new GitHubSession(Program.Home,Program.Testing);
+        FeedbackStore feedback;
+        bool authenticating, posting;
+        WebView2 web;
+        NotifyIcon tray;
+        bool exiting, minimize = true, working;
+        int inflight;
+        EventWaitHandle wake;
+        RegisteredWaitHandle wait;
+        readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 30000 };
+        readonly System.Windows.Forms.Timer watchdog = new System.Windows.Forms.Timer { Interval = 55000 };
+        void TraceTest(string message) {
+            if(Program.Testing) File.AppendAllText(Path.Combine(Program.Home,"trace.txt"),DateTime.Now.ToString("HH:mm:ss.fff")+" "+message+"\r\n",Program.Utf);
+        }
+        void OpenWorkspace() {
+            // The first verified account inherits the pre-login vault in place.
+            // Other accounts on the same Windows profile get separate local state.
+            var binding=Path.Combine(Program.Home,"vault-owner.txt");
+            var id=account.UserId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if(account.UserId<=0)throw new IOException("请登录 GitHub。");
+            if(!File.Exists(binding)) Store.Atomic(binding,id);
+            bool primary=File.ReadAllText(binding,Program.Utf)==id;
+            home=primary?Program.Home:Path.Combine(Program.Home,"accounts",id);
+            root=Path.Combine(home,"vault");
+            legacy=!primary?null:Program.Testing?Path.Combine(home,"legacy-vault"):Path.Combine(Path.GetDirectoryName(home),"v1","vault");
+            store = new Store(root);
+            gitVault = new GitVault(root,store){GitHubUser=account.Login};
+            string share=Program.Testing ? Path.Combine(home,"shared-test") : NasSettings.Load(home);
+            if(Program.Testing)Directory.CreateDirectory(share);
+            nas=new NasStore(share);
+            ++nasGeneration;
+            feedback=new FeedbackStore(home,account.UserId);
+        }
+        public Desktop() {
+            Text = "PartTree 0.4.0  ·  机械版本管理    |    Git + NAS 测试版";
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            BackColor = Color.FromArgb(244,246,250);
+            StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            var screen = Screen.FromPoint(Cursor.Position).WorkingArea;
+            float scale;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = Math.Max(1,g.DpiX/96f);
+            MinimumSize = new Size(Math.Min(screen.Width,(int)(930*scale)), Math.Min(screen.Height,(int)(620*scale)));
+            Size = new Size(Math.Min(screen.Width, (int)(1380*scale)),Math.Min(screen.Height,(int)(886*scale)));
+            if (!Program.Testing && (Width >= screen.Width || Height >= screen.Height)) WindowState=FormWindowState.Maximized;
+            var label = new Label { Text="PartTree     正在载入本地项目…", Dock=DockStyle.Fill, ForeColor=Color.FromArgb(40,63,92), TextAlign=ContentAlignment.MiddleCenter, Font=new Font("Microsoft YaHei UI",12) };
+            Controls.Add(label);
+            Shown += async delegate { await Init(); };
+            FormClosing += OnClose;
+            FormClosed += delegate {
+                poll.Dispose(); watchdog.Dispose();
+                if (wait != null) wait.Unregister(null);
+                if (wake != null) wake.Dispose();
+                if (tray != null) { tray.Visible=false; tray.Dispose(); }
+            };
+        }
+        void Restore() {
+            Show();
+            if (WindowState == FormWindowState.Minimized) WindowState=FormWindowState.Normal;
+            Activate();
+        }
+        void ExitNow() {
+            if (inflight > 0) { Restore(); MessageBox.Show(this,"正在保存或读取文件。请完成后再退出。","PartTree"); return; }
+            exiting=true; Close();
+        }
+        void OnClose(object sender,FormClosingEventArgs e) {
+            if (Program.Testing || exiting || e.CloseReason != CloseReason.UserClosing) return;
+            if (minimize && tray != null) {
+                e.Cancel=true; Hide();
+                if (!trayTip) { trayTip=true; tray.ShowBalloonTip(2500,"PartTree 仍在运行","双击托盘图标恢复窗口，右键可完全退出。",ToolTipIcon.Info); }
+            } else if(inflight>0) { e.Cancel=true; MessageBox.Show(this,"正在读取或写入文件，请稍后再关闭。","PartTree"); }
+        }
+        bool trayTip;
+        void StartTray() {
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("打开 PartTree",null,delegate { Restore(); });
+            menu.Items.Add("完全退出",null,delegate { ExitNow(); });
+            tray = new NotifyIcon { Icon = Icon, ContextMenuStrip=menu, Text="PartTree 0.4.0 · NAS 测试版", Visible=true };
+            tray.DoubleClick += delegate { Restore(); };
+            wake = new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\PartTree.Desktop.Show.V2");
+            wait = ThreadPool.RegisterWaitForSingleObject(wake,delegate(object state,bool timed) { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)Restore); },null,Timeout.Infinite,false);
+        }
+        async Task Init() {
+            try {
+                CoreWebView2Environment.SetLoaderDllFolderPath(Program.Runtime);
+                if (Program.Testing) {
+                    watchdog.Tick += delegate { Fail(new Exception("窗口测试超时。")); };
+                    watchdog.Start();
+                }
+                var env = await CoreWebView2Environment.CreateAsync(null,Path.Combine(Program.Home,"view"));
+                web = new WebView2 { Dock=DockStyle.Fill, DefaultBackgroundColor=BackColor };
+                Controls.Add(web); web.BringToFront();
+                await web.EnsureCoreWebView2Async(env);
+                var c=web.CoreWebView2;
+                c.Settings.AreDevToolsEnabled=false;
+                c.Settings.AreDefaultContextMenusEnabled=false;
+                c.Settings.IsStatusBarEnabled=false;
+                c.Settings.IsZoomControlEnabled=true;
+                c.Settings.AreHostObjectsAllowed=false;
+                c.Settings.IsWebMessageEnabled=true;
+                c.Settings.AreBrowserAcceleratorKeysEnabled=false;
+                c.NewWindowRequested += (s,e) => e.Handled=true;
+                c.PermissionRequested += (s,e) => e.State=CoreWebView2PermissionState.Deny;
+                bool firstPage=true;
+                c.NavigationStarting += (s,e) => {
+                    TraceTest("navigation " + e.Uri.Substring(0,Math.Min(64,e.Uri.Length)));
+                    if(!firstPage || !(e.Uri=="about:blank" || e.Uri.StartsWith("data:text/html",StringComparison.OrdinalIgnoreCase))) e.Cancel=true;
+                    firstPage=false;
+                };
+                if (Program.Testing) {
+                    c.NavigationCompleted += async (s,e) => {
+                        TraceTest("navigation completed " + e.IsSuccess + " " + e.WebErrorStatus);
+                        TraceTest(await c.ExecuteScriptAsync("JSON.stringify([location.href.slice(0,60),document.readyState,typeof ready,document.body?.innerText.slice(0,300)])"));
+                    };
+                }
+                c.WebMessageReceived += Message;
+                c.ProcessFailed += (s,e) => { if(e.ProcessFailedKind==CoreWebView2ProcessFailedKind.RenderProcessExited || e.ProcessFailedKind==CoreWebView2ProcessFailedKind.BrowserProcessExited) Fail(new Exception("界面进程已结束，请重启 PartTree。")); };
+                if (!Program.Testing) StartTray();
+                poll.Tick += delegate { if(!working && !exiting) c.PostWebMessageAsJson("{\"tick\":true}"); };
+                var html = Program.Text("index.html")
+                    .Replace("/*styles*/",Program.Text("ui.css"))
+                    .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("nas.js"))
+                    .Replace("/*testing*/",Program.Testing ? Program.Text("checks.js") : "")
+                    .Replace("__TASKS__",Convert.ToBase64String(Program.Resource("Tasks.html")))
+                    .Replace("__DEMO__",Convert.ToBase64String(Program.Resource("Demo.html")));
+                c.NavigateToString(html);
+            } catch(Exception ex) { Fail(ex); }
+        }
+        void Fail(Exception ex) { exiting=true; Program.Fatal(ex); Close(); }
+        string Pick(bool source) {
+            using(var d = new FolderBrowserDialog()) {
+                d.Description = source ? "选择本地项目工作目录（递归读取 SLDPRT、SLDASM、SLDDRW，保留原文件）" : "选择工作目录之外的父目录。PartTree 会新建文件夹，保留目录结构并校验副本。";
+                d.ShowNewFolderButton=!source;
+                return d.ShowDialog(this)==DialogResult.OK ? d.SelectedPath : null;
+            }
+        }
+        async Task<object> Disk(Func<object> action) {
+            if (working) throw new IOException("另一项文件操作尚未结束，请稍后重试。");
+            working=true;
+            try { return await Task.Run(action); }
+            finally { working=false; }
+        }
+        async Task<object> Network(Func<object> action,bool listing=false) {
+            int generation=nasGeneration;
+            if(networkBusy && networkBusyGeneration==generation)throw new IOException("上次 NAS 操作仍在后台等待响应，请稍后重试。");
+            networkBusy=true;
+            networkBusyGeneration=generation;
+            var job=Task.Run(action);
+            if(listing && await Task.WhenAny(job,Task.Delay(12000))!=job) {
+                FinishList(job,generation);
+                throw new IOException("NAS 读取超时，后台仍在等待响应。请检查局域网和共享权限。");
+            }
+            try{return await job;}
+            finally { if(networkBusyGeneration==generation) networkBusy=false; }
+        }
+        async void FinishList(Task<object> job,int generation) {
+            try{await job;}catch(Exception){ /* A timed-out read never modifies the local project. */ }
+            finally { if(networkBusyGeneration==generation) networkBusy=false; }
+        }
+        static string Str(Dictionary<string,object> obj,string key) { object v; return obj.TryGetValue(key,out v) ? Convert.ToString(v) : ""; }
+        static int Number(Dictionary<string,object> obj,string key,int fallback) {
+            object value; if(!obj.TryGetValue(key,out value)||value==null)return fallback;
+            try{return Convert.ToInt32(value);}catch{return fallback;}
+        }
+        void CheckNasGeneration(Dictionary<string,object> msg) {
+            int expected=Number(msg,"generation",nasGeneration);
+            if(expected!=nasGeneration)throw new IOException("NAS 地址已变更，请重新操作。");
+        }
+        string PickNas() {
+            using(var d = new FolderBrowserDialog()) {
+                d.Description = "选择 NAS 共享根目录。PartTree 会在此目录下使用 PartTree-v1 文件夹。";
+                d.ShowNewFolderButton = false;
+                return d.ShowDialog(this)==DialogResult.OK ? d.SelectedPath : null;
+            }
+        }
+        async Task<object> Authenticate(string cmd,string login) {
+            if(authenticating||working||posting||inflight>1)
+                throw new IOException("正在处理其他操作，请稍后重试。");
+            if(cmd!="signOut"&&store!=null&&account.UserId>0)
+                throw new IOException("切换账号前请先退出当前账号。");
+            authenticating=true;
+            poll.Stop();
+            try {
+                return await Task.Run<object>(() => {
+                    store=null;gitVault=null;nas=null;feedback=null;
+                    if(cmd=="signOut")account.SignOut();
+                    else if(cmd=="signIn")account.SignIn(login);
+                    else account.Resume();
+                    if(account.UserId>0)OpenWorkspace();
+                    return new { user=account.Login, remembered=account.Remembered, offline=account.Offline };
+                });
+            } finally { authenticating=false; }
+        }
+        async Task<object> Feedback(string cmd,Dictionary<string,object> msg) {
+            if(posting)throw new IOException("正在同步反馈，请稍候。");
+            var id=Str(msg,"reportId");
+            posting=true;
+            try {
+                return await Task.Run<object>(() => {
+                    if(cmd=="feedbackList") return feedback.List();
+                    if(cmd=="feedbackOpen") {
+                        var url=feedback.Link(id);
+                        if(!Program.Testing) Process.Start(new ProcessStartInfo(url){UseShellExecute=true});
+                        return url;
+                    }
+                    FeedbackStore.Item item;
+                    if(cmd=="feedbackGet")item=feedback.Get(id);
+                    else if(cmd=="feedbackHold")item=feedback.Hold(id);
+                    else if(cmd=="feedbackSync")item=feedback.RetryOne(account);
+                    else if(cmd=="feedbackSave"||cmd=="feedbackSend")
+                        item=feedback.Save(account,id,Str(msg,"type"),Str(msg,"title"),Str(msg,"detail"),cmd=="feedbackSend");
+                    else throw new InvalidOperationException();
+                    return new { item,offline=account.Offline,login=account.Login };
+                });
+            } finally { posting=false; }
+        }
+        async Task<object> Dispatch(Dictionary<string,object> msg) {
+            var cmd = Str(msg,"cmd");
+            var token = Str(msg,"token");
+            var key = Str(msg,"key");
+            var project = Str(msg,"project");
+            var version = Str(msg,"version");
+            if (cmd=="exit") { BeginInvoke((Action)ExitNow); return true; }
+            if(cmd=="signIn"||cmd=="signOut"||cmd=="resume")return await Authenticate(cmd,Str(msg,"login"));
+            if(Program.Testing&&cmd=="sessionTest"){
+                if(msg.ContainsKey("mode"))account.TestMode=Str(msg,"mode");
+                var replay=new GitHubSession(Program.Home,true){TestMode=account.TestMode};
+                replay.Resume();
+                return new { posts=account.TestPosts, body=account.TestBody, title=account.TestTitle, remembered=replay.Login, offline=replay.Offline };
+            }
+            if ((authenticating||account.UserId<1||store==null||feedback==null) &&
+                !(Program.Testing&&(cmd=="screen"||cmd=="finish")))throw new IOException("请先登录 GitHub。");
+            if (cmd=="init") return await Disk(()=>new { state=gitVault.Load(), user=account.Login, home=root, test=Program.Testing,
+                gitVersion=gitVault.Version, legacy=legacy!=null&&File.Exists(Path.Combine(legacy,"projects.json")), nas=nas.Root, nasGeneration=nasGeneration,
+                offline=account.Offline, feedbackRepo=FeedbackStore.Repo, appVersion=FeedbackStore.Version, modules=ModuleStore.List(Program.Home) });
+            if(cmd=="modules") return await Disk(()=>ModuleStore.List(Program.Home));
+            if(cmd=="moduleContent") return await Disk(()=>ModuleStore.Read(Program.Home,Str(msg,"module")));
+            if(cmd=="openModules") { if(!Program.Testing)Process.Start("explorer.exe", "\""+ModuleStore.Directory(Program.Home)+"\""); return true; }
+            if(cmd.StartsWith("feedback",StringComparison.Ordinal))return await Feedback(cmd,msg);
+            if(cmd=="githubInfo") return await Disk(()=>GitHubLink.Info(home,project));
+            if(cmd=="githubSet") {
+                var remote=GitHubLink.Normalize(Str(msg,"remote"));
+                return await Disk(()=>{ gitVault.SetRemote(project,remote); GitHubLink.Set(home,project,remote); return GitHubLink.Info(home,project); });
+            }
+            if(cmd=="githubPush") {
+                if(Program.Testing)throw new IOException("隔离测试不访问 GitHub 仓库。");
+                var remote=GitHubLink.Get(home,project);
+                if(String.IsNullOrEmpty(remote))throw new InvalidDataException("请先设置 GitHub 仓库地址。");
+                return await Disk(()=>gitVault.PushRemote(project,remote));
+            }
+            if(cmd=="githubCheck") {
+                if(Program.Testing)throw new IOException("隔离测试不访问 GitHub 仓库。");
+                var remote=GitHubLink.Normalize(Str(msg,"remote"));
+                if(String.IsNullOrEmpty(remote))throw new InvalidDataException("请先设置 GitHub 仓库地址。");
+                return await Disk(()=>gitVault.CheckRemote(project,remote));
+            }
+            if(cmd=="nasPick") return Program.Testing ? null : PickNas();
+            if(cmd=="nasSet") {
+                var address=NasSettings.Normalize(Str(msg,"address"));
+                var next=new NasStore(address);
+                NasSettings.Save(home,address);
+                nas=next; ++nasGeneration;
+                networkBusy=false; networkBusyGeneration=-1;
+                return new { address=nas.Root, name=NasSettings.Name(nas.Root), generation=nasGeneration, exists=Directory.Exists(nas.Root) };
+            }
+            if(cmd=="nasAddressCheck") {
+                var address=NasSettings.Normalize(Str(msg,"address"));
+                var candidate=new NasStore(address);
+                return await Network(()=>candidate.Probe());
+            }
+            if(cmd=="nasList") { CheckNasGeneration(msg); var active=nas; var generation=nasGeneration;
+                return await Network(()=>active.List(Str(msg,"poll")!="yes"),true); }
+            if(cmd=="nasCheck") { CheckNasGeneration(msg); var active=nas;
+                return await Network(()=>active.Probe()); }
+            if(cmd=="nasShare") { CheckNasGeneration(msg); var active=nas;
+                return await Network(()=>active.Publish(store,gitVault,project,version,key)); }
+            if(cmd=="nasTake") {
+                CheckNasGeneration(msg); var active=nas; var generation=nasGeneration;
+                var dest=Program.Testing?Path.Combine(Program.Home,"downloads"):Pick(false);
+                if(dest==null)return null;
+                if(Program.Testing)Directory.CreateDirectory(dest);
+                var sharedId=Str(msg,"sharedId");
+                if(generation!=nasGeneration)throw new IOException("NAS 地址已变更，请重新操作。");
+                return await Network(()=>active.Take(store,sharedId,dest));
+            }
+            if (cmd=="gitLog") return await Disk(()=>gitVault.ReadLog(project));
+            if (cmd=="compare") return await Disk(()=>gitVault.Compare(project,version));
+            if (cmd=="legacy") return await Disk(()=>{
+                if(legacy==null)throw new IOException("仅初次绑定的账号能导入旧版存档。");
+                if(!gitVault.Empty)throw new IOException("只能向空的 0.2 本地库复制旧项目。");
+                if(String.IsNullOrEmpty(gitVault.Version))throw new IOException("请先安装 Git for Windows。");
+                string old=LegacyImport.Stage(legacy,root);
+                store=new Store(root);
+                gitVault=new GitVault(root,store){GitHubUser=account.Login};
+                return old;
+            });
+            if (cmd=="license") return Program.Text("LICENSE.txt") + "\n\n" + Program.Text("NOTICE.txt");
+            if (cmd=="save") {
+                var value=Str(msg,"value");
+                return await Disk(()=>gitVault.Save(value));
+            }
+            if (cmd=="prefs") {
+                minimize = Str(msg,"tray")=="yes";
+                poll.Interval = Math.Max(5,Math.Min(3600,Convert.ToInt32(msg["interval"])))*1000;
+                poll.Start();
+                return true;
+            }
+            if (cmd=="pick") {
+                string path;
+                if (Program.Testing) {
+                    path = Path.Combine(Program.Home,"fixture");
+                    Directory.CreateDirectory(Path.Combine(path,"零件"));
+                    File.WriteAllText(Path.Combine(path,"测试.SLDASM"),"test assembly");
+                    File.WriteAllText(Path.Combine(path,@"零件\上壳.SLDPRT"),"test part");
+                    File.WriteAllText(Path.Combine(path,"~$测试.SLDASM"),"lock");
+                } else path=Pick(true);
+                if (path==null) return null;
+                var full = store.LocalFolder(path);
+                return new { token=store.Register(full), path=full, name=Path.GetFileName(full) };
+            }
+            if (cmd=="capture") return await Disk(() => store.Capture(token,key));
+            if (cmd=="files") return await Disk(() => gitVault.Files(project,version,key));
+            if (cmd=="copy") {
+                string dest = Program.Testing ? Path.Combine(Program.Home,"copies") : Pick(false);
+                if (dest==null) return null;
+                if (Program.Testing) Directory.CreateDirectory(dest);
+                return await Disk(() => {
+                    var path=store.Restore(key,dest,gitVault.Files(project,version,key));
+                    return new { path, token=Str(msg,"branch")=="yes" ? store.Register(path) : "" };
+                });
+            }
+            if (cmd=="openDir") {
+                if (!Program.Testing) Process.Start("explorer.exe", "\""+(token=="" ? root : store.Folder(token))+"\"");
+                return true;
+            }
+            if (cmd=="skinIn" && !Program.Testing) {
+                using(var d = new OpenFileDialog { Filter="PartTree 皮肤 (*.json)|*.json", Title="导入皮肤方案" }) {
+                    if(d.ShowDialog(this)!=DialogResult.OK) return null;
+                    if(new FileInfo(d.FileName).Length > 32768) throw new InvalidDataException("皮肤文件过大。");
+                    return File.ReadAllText(d.FileName);
+                }
+            }
+            if (cmd=="skinOut" && !Program.Testing) {
+                using(var d = new SaveFileDialog { Filter="PartTree 皮肤 (*.json)|*.json", FileName="PartTree-皮肤.json", OverwritePrompt=true }) {
+                    if (d.ShowDialog(this)!=DialogResult.OK) return false;
+                    if (!d.FileName.EndsWith(".json",StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("请使用 .json 扩展名。");
+                    File.WriteAllText(d.FileName,Str(msg,"value"),Program.Utf);
+                    return true;
+                }
+            }
+            if (Program.Testing) {
+                if(cmd=="nasOffline" || cmd=="nasOnline") {
+                    var isolated=Path.Combine(Program.Home,"shared-test");
+                    var offline=isolated+"-unavailable";
+                    if(cmd=="nasOffline") Directory.Move(isolated,offline);
+                    else Directory.Move(offline,isolated);
+                    return true;
+                }
+                if(cmd=="nasAddressFixture") {
+                    var empty=Path.Combine(Program.Home,"address-empty");
+                    Directory.CreateDirectory(empty);
+                    return new { empty, shared=Path.Combine(Program.Home,"shared-test") };
+                }
+                if(cmd=="nasAddressReload") return NasSettings.Load(Program.Home);
+                if(cmd=="moduleFixture") {
+                    var dir=Path.Combine(Program.Home,"modules","demo-board");
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(Path.Combine(dir,"manifest.json"),"{\"id\":\"demo-board\",\"name\":\"测试看板\",\"version\":\"1.0.0\",\"entry\":\"index.html\",\"description\":\"隔离模块测试\"}",Program.Utf);
+                    File.WriteAllText(Path.Combine(dir,"index.html"),"<!doctype html><meta charset='utf-8'><h1>隔离模块</h1><p>模块页面在沙箱中运行。</p><script>document.body.dataset.module='ok'</script>",Program.Utf);
+                    return true;
+                }
+                if (cmd=="mutate") { File.WriteAllText(Path.Combine(Program.Home,@"fixture\零件\上壳.SLDPRT"),"modified part"); return true; }
+                if (cmd=="diverge") {
+                    var dir=store.Folder(token);
+                    if(!dir.StartsWith(Path.Combine(Program.Home,"copies")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)) throw new IOException();
+                    File.WriteAllText(Path.Combine(dir,@"零件\上壳.SLDPRT"),"another design");
+                    return true;
+                }
+                if (cmd=="narrow") { ClientSize=new Size(960,650); return true; }
+                if (cmd=="screen") {
+                    string name = Str(msg,"name");
+                    if (!System.Text.RegularExpressions.Regex.IsMatch(name,"^[a-z0-9-]+$")) throw new InvalidDataException();
+                    await Task.Delay(330);
+                    using(var outFile = File.Create(Path.Combine(Program.Home,name+".png"))) await web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,outFile);
+                    return true;
+                }
+                if (cmd=="finish") {
+                    File.WriteAllText(Path.Combine(Program.Home,"report.json"), Str(msg,"value"),Program.Utf);
+                    Environment.ExitCode = Str(msg,"ok") == "yes" ? 0 : 1;
+                    BeginInvoke((Action)Close); return true;
+                }
+            }
+            throw new InvalidOperationException("此操作不可用。");
+        }
+        async void Message(object sender, CoreWebView2WebMessageReceivedEventArgs e) {
+            if (exiting || e.Source!="about:blank") return;
+            object id=null; object reply;
+            ++inflight;
+            try {
+                var payload=Store.Json().Deserialize<Dictionary<string,object>>(e.WebMessageAsJson);
+                if(Program.Testing) TraceTest("command "+Str(payload,"cmd"));
+                id=payload["id"];
+                var result=await Dispatch(payload);
+                reply = new { id, result };
+            } catch(Exception ex) { reply=new { id, error=ex.Message }; }
+            finally { --inflight; }
+            if(!exiting && !IsDisposed) {
+                try { web.CoreWebView2.PostWebMessageAsJson(Store.Json().Serialize(reply)); }
+                catch(Exception ex) { Fail(ex); }
+            }
+        }
+    }
+}

@@ -1,0 +1,214 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+
+namespace PartTree {
+    // The share is storage only. Objects, manifests and index records are
+    // immutable. A record is visible only after all its dependencies were verified.
+    internal sealed class NasStore {
+        public const string DefaultAddress="";
+        public readonly string Root;
+        readonly string area, records, manifests, objects;
+        sealed class Cached {
+            public Record Value;
+            public long Length,Modified,Created;
+            public bool Matches(FileInfo f) {
+                return f.Length==Length && f.LastWriteTimeUtc.Ticks==Modified && f.CreationTimeUtc.Ticks==Created;
+            }
+        }
+        Dictionary<string,Cached> cache=new Dictionary<string,Cached>();
+        public sealed class Record {
+            public string projectId,project,branch,version,title,time,author,oid,key;
+            public int count;
+            public long bytes;
+        }
+        const int MaxManifest=32*1024*1024,MaxRecord=32768;
+        static readonly Regex Hex=new Regex(@"\A[0-9a-f]{64}\z");
+        static readonly Regex Device=new Regex(@"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN\$|CONOUT\$)\s*(\.|$)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+        public NasStore(string root) {
+            Root=root;
+            area=Path.Combine(root,"PartTree-v1");
+            records=Path.Combine(area,"versions");
+            manifests=Path.Combine(area,"manifests");
+            objects=Path.Combine(area,"objects");
+        }
+        static void Guard(string path,bool dir) {
+            var attrs=File.GetAttributes(path);
+            if((attrs&FileAttributes.ReparsePoint)!=0 || ((attrs&FileAttributes.Directory)!=0)!=dir)
+                throw new IOException("共享库包含链接或类型异常的路径，操作已停止。");
+        }
+        static bool HasDirectory(string path) {
+            try { Guard(path,true); return true; }
+            catch(FileNotFoundException){return false;}
+            catch(DirectoryNotFoundException){return false;}
+        }
+        static void Make(string path) {
+            Directory.CreateDirectory(path);
+            Guard(path,true);
+        }
+        void Connect() {
+            if(String.IsNullOrWhiteSpace(Root))throw new IOException("请先在「NAS 共享」中设置共享地址。");
+            try { Guard(Root,true); }
+            catch (Exception ex) { throw new IOException("无法连接 NAS，请检查网络和当前 Windows 账户权限。"+ex.Message); }
+        }
+        public object Probe() { Connect();return NasProbe.Check(Root); }
+        static void RequireHash(string id) {
+            if (id==null||!Hex.IsMatch(id)) throw new InvalidDataException("共享版本标识无效。");
+        }
+        static string Digest(string path,long expected) {
+            Guard(path,false);
+            using(var src=File.OpenRead(path))
+            using(var h=SHA256.Create()) {
+                if(src.Length!=expected)throw new InvalidDataException("存储对象大小不符。");
+                return BitConverter.ToString(h.ComputeHash(src)).Replace("-","").ToLowerInvariant();
+            }
+        }
+        static void WriteOnce(string dir,string hash,string suffix,long length,Func<Stream> source) {
+            RequireHash(hash);
+            Guard(dir,true);
+            string target=Path.Combine(dir,hash+suffix);
+            if(File.Exists(target)) {
+                if(Digest(target,length)!=hash)throw new InvalidDataException("共享库已有同名但损坏的内容，未覆盖。");
+                return;
+            }
+            string temp=Path.Combine(dir,".tmp-"+Guid.NewGuid().ToString("N"));
+            bool owned=false;
+            try {
+                using(var input=source())
+                using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,131072)) {
+                    owned=true;
+                    if(input.Length!=length)throw new IOException("源对象大小不符。");
+#if NAS_TEST
+                    NasRaceChecks.PartialWrite(input,stream,length);
+#endif
+                    input.CopyTo(stream,131072);
+                    stream.Flush(true);
+                }
+                if(Digest(temp,length)!=hash)throw new InvalidDataException("NAS 写入校验失败，未发布版本。");
+                try { File.Move(temp,target);owned=false; }
+                catch(IOException) {
+                    if(!File.Exists(target)||Digest(target,length)!=hash)throw;
+                }
+            } finally { if(owned)File.Delete(temp); }
+        }
+        static string Read(string dir,string hash,int maxBytes) {
+            RequireHash(hash);Guard(dir,true);
+            var path=Path.Combine(dir,hash+".json");
+            Guard(path,false);
+            using(var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+            using(var reader=new BinaryReader(f)) {
+                if(f.Length<=0||f.Length>maxBytes)throw new InvalidDataException("NAS 记录大小异常。");
+                var data=reader.ReadBytes((int)f.Length);
+                if(Program.Hash(data)!=hash)throw new InvalidDataException("共享记录校验失败。");
+                return Program.Utf.GetString(data);
+            }
+        }
+        static void Validate(Record r) {
+            if(r==null)throw new InvalidDataException("NAS 记录为空。");
+            RequireHash(r.key);
+            GitRunner.Oid(r.oid);
+            if(!Regex.IsMatch(r.projectId??"",@"\A[a-zA-Z0-9_-]{1,80}\z")||!Regex.IsMatch(r.version??"",@"\A[SR][0-9]{1,12}\z")
+                ||r.count<1||r.count>100000||r.bytes<1||r.bytes>(1L<<41))throw new InvalidDataException("无效的 NAS 记录。");
+            DateTimeOffset dt;
+            if(!DateTimeOffset.TryParse(r.time,CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out dt))throw new InvalidDataException("共享版本时间无效。");
+            foreach(var s in new[]{r.project,r.branch,r.title,r.author})
+                if(String.IsNullOrWhiteSpace(s)||s.Length>512)throw new InvalidDataException("无效的共享版本信息。");
+        }
+        internal static void CheckFiles(List<Store.Entry> files) {
+            if(files==null||files.Count<1||files.Count>100000)throw new InvalidDataException("文件清单大小异常。");
+            var unique=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var e in files) {
+                if(e==null||String.IsNullOrWhiteSpace(e.p)||e.size<=0||e.size>(1L<<37)||e.p.Length>1024||
+                   !unique.Add(e.p)||!Regex.IsMatch(e.p,@"\.(SLDPRT|SLDASM|SLDDRW)\z",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))
+                    throw new InvalidDataException("共享清单中包含异常文件。");
+                RequireHash(e.h);
+                foreach(var part in e.p.Split('\\')) {
+                    if(String.IsNullOrEmpty(part)||part.Length>255||part.EndsWith(".")||part.EndsWith(" ")||
+                       part.IndexOfAny(Path.GetInvalidFileNameChars())>=0||Device.IsMatch(part))
+                        throw new InvalidDataException("共享清单包含无效路径，已停止取出。");
+                }
+            }
+        }
+        Record GetRecord(string id) {
+            var item=Store.Json().Deserialize<Record>(Read(records,id,MaxRecord));
+            Validate(item);
+            return item;
+        }
+        public object List(bool verifyAll=true) {
+            // A manual refresh, or the first successful read after an outage,
+            // verifies every descriptor. Polling reuses only unchanged entries.
+            try { return ListCore(verifyAll); }
+            catch { cache.Clear(); throw; }
+        }
+        object ListCore(bool verifyAll) {
+            Connect();
+            var rows=new List<object>();int rejected=0;
+            var next=new Dictionary<string,Cached>();
+            if(HasDirectory(area)&&HasDirectory(records)) {
+                foreach(FileInfo f in new DirectoryInfo(records).EnumerateFiles("*.json",SearchOption.TopDirectoryOnly)) {
+                    string id=Path.GetFileNameWithoutExtension(f.Name);
+                    if(!Hex.IsMatch(id)||(f.Attributes&FileAttributes.ReparsePoint)!=0){rejected++;continue;}
+                    if(next.Count>=10000)throw new IOException("共享版本超过本测试版列表容量。");
+                    Cached hit;
+                    if(verifyAll||!cache.TryGetValue(id,out hit)||!hit.Matches(f)) {
+                        try { hit=new Cached{Value=GetRecord(id),Length=f.Length,Modified=f.LastWriteTimeUtc.Ticks,Created=f.CreationTimeUtc.Ticks}; }
+                        catch(FileNotFoundException){continue;}
+                        catch(Exception ex) {
+                            if(!(ex is InvalidDataException||ex is ArgumentException||ex is InvalidOperationException||ex is FormatException||ex is OverflowException))throw;
+                            rejected++;continue;
+                        }
+                    }
+                    next.Add(id,hit);
+                    rows.Add(new {id,record=hit.Value});
+                }
+            }
+            cache=next;
+            return new { rows, rejected };
+        }
+        public string Publish(Store store,GitVault git,string project,string version,string key) {
+            var state=Store.Json().Deserialize<GitVault.State>(store.Load());
+            var p=state.projects.Single(x=>!x.demo&&x.id==project);
+            var c=p.commits.Single(x=>x.id==version&&x.key==key);
+            var files=git.Files(project,version,key);
+            CheckFiles(files);
+            var manifest=Program.Utf.GetBytes(store.Manifest(key));
+            if(manifest.Length>MaxManifest)throw new InvalidDataException("此版本的清单过大。");
+            var r=new Record {projectId=project,project=p.name,version=c.id,oid=state.git[p.id][c.id],branch=p.branches.Single(x=>x.id==c.b).name,
+                title=c.title,key=key,author=c.user,time=c.time,count=files.Count,bytes=files.Sum(e=>e.size)};
+            Validate(r);
+            var data=Program.Utf.GetBytes(Store.Json().Serialize(r));
+            var id=Program.Hash(data);
+            Connect();Make(area);Make(records);Make(manifests);Make(objects);
+            foreach(var f in files.GroupBy(x=>x.h).Select(g=>g.First())) {
+                var source=store.ObjectPath(f.h);
+                var folder=Path.Combine(objects,f.h.Substring(0,2));
+                Make(folder);
+                WriteOnce(folder,f.h,"",f.size,()=>{Guard(source,false);return File.OpenRead(source);});
+            }
+            WriteOnce(manifests,key,".json",manifest.Length,()=>new MemoryStream(manifest,false));
+            WriteOnce(records,id,".json",data.Length,()=>new MemoryStream(data,false));
+            GetRecord(id);
+            return id;
+        }
+        public string Take(Store store,string id,string target) {
+            Connect();Guard(area,true);Guard(objects,true);
+            var r=GetRecord(id);
+            var entries=Store.Json().Deserialize<List<Store.Entry>>(Read(manifests,r.key,MaxManifest));
+            CheckFiles(entries);
+            if(entries.Count!=r.count||entries.Sum(e=>e.size)!=r.bytes)throw new InvalidDataException("共享清单中的文件数或大小与版本不一致。");
+            return store.Restore(r.key,target,entries,(e,path)=>{
+                var dir=Path.Combine(objects,e.h.Substring(0,2));
+                Guard(dir,true);
+                var obj=Path.Combine(dir,e.h);Guard(obj,false);
+                using(var src=File.OpenRead(obj)) {
+                    if(src.Length!=e.size)throw new InvalidDataException("NAS 文件大小异常。");
+                    using(var dst=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,131072))src.CopyTo(dst,131072);
+                }
+            });
+        }
+    }
+}

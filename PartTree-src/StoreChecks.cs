@@ -1,0 +1,173 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace PartTree {
+    sealed class Desktop : Form { }
+
+    static class StoreChecks {
+        sealed class Fixture {
+            public readonly string Home, Work, Target, Token;
+            public readonly Store Store;
+            public Fixture(string root) {
+                Home = Path.Combine(root, "home");
+                Work = Path.Combine(root, "work");
+                Target = Path.Combine(root, "target");
+                Directory.CreateDirectory(Work);
+                Directory.CreateDirectory(Target);
+                Program.Home = Home;
+                Store = new Store(Home);
+                Token = Store.Register(Work);
+            }
+            public void Write(string relativePath, string contents) {
+                string path = Path.Combine(Work, relativePath);
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(path, contents, Program.Utf);
+            }
+            public string ObjectPath(string hash) {
+                return Path.Combine(Home, "objects", hash.Substring(0, 2), hash);
+            }
+        }
+
+        sealed class Change {
+            public string p { get; set; }
+            public string op { get; set; }
+        }
+        sealed class CaptureResult {
+            public string key { get; set; }
+            public int count { get; set; }
+            public long bytes { get; set; }
+            public List<Change> changes { get; set; }
+        }
+
+        static void Check(bool condition, string detail) {
+            if (!condition) throw new Exception(detail);
+        }
+
+        static void Reject<T>(Action operation, string message) where T : Exception {
+            try { operation(); }
+            catch (T error) {
+                Check(error.Message.Contains(message), "Unexpected rejection: " + error.Message);
+                return;
+            }
+            throw new Exception("Operation should have been rejected: " + message);
+        }
+
+        static CaptureResult Capture(Fixture f, string previous) {
+            var json = Store.Json();
+            return json.Deserialize<CaptureResult>(json.Serialize(f.Store.Capture(f.Token, previous)));
+        }
+
+        static void ChangesAndDeduplication(Fixture f) {
+            f.Write(@"组件\上壳.SLDPRT", "same");
+            f.Write("装配.sldasm", "same");
+            f.Write("删除.slddrw", "drop");
+            f.Write("readme.txt", "ignored");
+            f.Write("~temp.sldprt", "ignored");
+            f.Write(".scratch.sldasm", "ignored");
+            f.Write(@"组件\上壳.SLDPRT.tmp", "ignored");
+            var initial = Capture(f, "");
+            Check(initial.count == 3 && initial.bytes == 12, "CAD filter or counters failed");
+            Check(initial.changes.All(change => change.op == "新增"), "Initial changes should be additions");
+            string objects = Path.Combine(f.Home, "objects");
+            Check(Directory.GetFiles(objects, "*", SearchOption.AllDirectories).Length == 2, "Equal contents were stored twice");
+            f.Write("~temp.sldprt", "changed, still ignored");
+            var unchanged = Capture(f, initial.key);
+            Check(unchanged.key == initial.key && unchanged.changes.Count == 0, "Unchanged snapshot acquired a new version");
+
+            f.Write(@"组件\上壳.SLDPRT", "edit");
+            File.Delete(Path.Combine(f.Work, "删除.slddrw"));
+            f.Write("新增.slddrw", "same");
+            var next = Capture(f, initial.key);
+            Check(next.key != initial.key && next.count == 3, "Changed snapshot has wrong identity or file count");
+            var changes = next.changes.ToDictionary(change => change.p, change => change.op);
+            Check(changes.Count == 3 && changes[@"组件\上壳.SLDPRT"] == "修改" &&
+                changes["删除.slddrw"] == "移除" && changes["新增.slddrw"] == "新增", "Change list is incorrect");
+            Check(Directory.GetFiles(objects, "*", SearchOption.AllDirectories).Length == 3, "Unexpected object count after edit");
+            Check(f.Store.Files(initial.key).Any(entry => entry.p == "删除.slddrw"), "Old manifest changed");
+        }
+
+        static void RestoreAndPersistence(Fixture f) {
+            string nestedFile = @"零件\上壳.SLDPRT";
+            f.Write(nestedFile, "original");
+            string key = f.Store.Snapshot(f.Token);
+            f.Write(nestedFile, "current");
+            File.WriteAllText(Path.Combine(f.Target, "现有.SLDPRT"), "keep", Program.Utf);
+            f.Store.Save("{\"name\":\"旧项目\"}");
+            const string updatedIndex = "{\"name\":\"当前项目\"}";
+            f.Store.Save(updatedIndex);
+            var reopened = new Store(f.Home);
+            Check(reopened.Load() == updatedIndex, "Metadata did not survive reopening");
+            Check(reopened.Register(f.Work) == f.Token && reopened.Folder(f.Token) == f.Work, "Folder registry did not survive reopening");
+            Check(reopened.Files(key).Single().p == nestedFile, "Version manifest did not survive reopening");
+            string first = reopened.Restore(key, f.Target);
+            string second = reopened.Restore(key, f.Target);
+            Check(first != second && Path.GetDirectoryName(first) == f.Target && Path.GetDirectoryName(second) == f.Target, "Restore did not allocate independent child folders");
+            Check(File.ReadAllText(Path.Combine(first, nestedFile)) == "original" &&
+                File.ReadAllText(Path.Combine(second, nestedFile)) == "original", "Historical contents were not restored");
+            Check(File.ReadAllText(Path.Combine(f.Work, nestedFile)) == "current" &&
+                File.ReadAllText(Path.Combine(f.Target, "现有.SLDPRT")) == "keep", "Restore modified existing files");
+        }
+
+        static void NestedRestore(Fixture f) {
+            f.Write("part.sldprt", "original");
+            string key = f.Store.Snapshot(f.Token);
+            string child = Path.Combine(f.Work, "nested");
+            Directory.CreateDirectory(child);
+            Reject<IOException>(() => f.Store.Restore(key, f.Work), "以免副本被重复收录");
+            Reject<IOException>(() => f.Store.Restore(key, child), "以免副本被重复收录");
+            Reject<IOException>(() => f.Store.Register(f.Home), "PartTree 数据目录之外");
+            Check(Directory.GetFileSystemEntries(child).Length == 0, "Rejected restore left files in the source tree");
+        }
+
+        static void Integrity(Fixture f) {
+            const string path = "part.sldprt";
+            f.Write(path, "before");
+            string key = f.Store.Snapshot(f.Token);
+            string hash = f.Store.Files(key).Single().h;
+            File.WriteAllText(f.ObjectPath(hash), "broken", Program.Utf);
+            Reject<InvalidDataException>(() => f.Store.Snapshot(f.Token), "存档校验失败");
+            Reject<IOException>(() => f.Store.Restore(key, f.Target), "副本校验失败");
+            Check(Directory.GetDirectories(f.Target).All(dir => dir.EndsWith(".partial", StringComparison.Ordinal)), "Invalid snapshot was published as a completed restore");
+            Check(File.ReadAllText(Path.Combine(f.Work, path)) == "before", "Failed restore modified the workspace");
+
+            string manifest = Path.Combine(f.Home, "manifests", key + ".json");
+            File.AppendAllText(manifest, " ", Program.Utf);
+            Reject<IOException>(() => f.Store.Files(key), "版本清单校验失败");
+            Reject<InvalidDataException>(() => f.Store.Files("..\\outside"), "版本标识无效");
+        }
+
+        static void EmptyAndLocked(Fixture f) {
+            f.Write("part.sldprt", "");
+            Reject<IOException>(() => f.Store.Snapshot(f.Token), "正在保存或为空");
+            f.Write("part.sldprt", "ready");
+            string key = f.Store.Snapshot(f.Token);
+            using (var handle = File.Open(Path.Combine(f.Work, "part.sldprt"), FileMode.Open, FileAccess.Write, FileShare.None)) {
+                bool blocked = false;
+                try { f.Store.Snapshot(f.Token); }
+                catch (IOException) { blocked = true; }
+                Check(blocked, "Snapshot read an exclusively opened file");
+            }
+            Check(f.Store.Snapshot(f.Token) == key, "Snapshot did not recover when the writer released the file");
+        }
+
+        public static int Main(string[] args) {
+            string root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data-" + Guid.NewGuid().ToString("N"));
+            var cases = new Action<Fixture>[] { ChangesAndDeduplication, RestoreAndPersistence, NestedRestore, Integrity, EmptyAndLocked };
+            Console.WriteLine("Test data: " + root);
+            int failures = 0;
+            foreach (var test in cases) {
+                try {
+                    test(new Fixture(Path.Combine(root, test.Method.Name)));
+                    Console.WriteLine("PASS " + test.Method.Name);
+                } catch (Exception error) {
+                    ++failures;
+                    Console.Error.WriteLine("FAIL " + test.Method.Name + ": " + error);
+                }
+            }
+            return failures == 0 ? 0 : 1;
+        }
+    }
+}

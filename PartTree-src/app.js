@@ -1,0 +1,558 @@
+'use strict';
+const $=id=>document.getElementById(id), esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const paths={
+ nas:'M3 3h18v7H3zM3 14h18v7H3zM6 6.5h1m3 0h1M6 17.5h1m3 0h1',
+ tree:'M6 7v9a3 3 0 1 0 2 0M3 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M16 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0M19 9c0 6-12 2-12 7',
+ box:'m12 2 9.5 5.4v10L12 23l-9.5-5.6v-10L12 2Zm0 11 9.5-5.6M12 13 2.5 7.4M12 13v9.5M7 5l9.5 5.4',
+ file:'M3 5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18',
+ check:'M4 5h16v16H4zM9 3h6v4H9zM8 14l3 3 5-6',
+ tasks:'M3 4h18v16H3zM9 4v16M15 4v16M6 8v4M12 8v7M18 8v2',
+ demo:'M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0M10 8l6 4-6 4Z',
+ settings:'M10 2h4l.7 2.6 2.4 1.3 2.5-.7 2 3.5-1.9 1.9v2.8l1.9 1.9-2 3.5-2.5-.7-2.4 1.3L14 22h-4l-.7-2.6-2.4-1.3-2.5.7-2-3.5 1.9-1.9v-2.8L2.4 8.7l2-3.5 2.5.7 2.4-1.3ZM15.5 12a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0',
+ feedback:'M4 3h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H9l-5 4v-4H3V4a1 1 0 0 1 1-1ZM7 8h10M7 12h6',
+ exit:'M12 2v10M6 5a9 9 0 1 0 12 0', refresh:'M21 4v6h-6M3 20v-6h6M20.5 10A9 9 0 0 0 4 7M3.5 14A9 9 0 0 0 20 17',
+ down:'m7 10 5 5 5-5', right:'m10 7 5 5-5 5', plus:'M5 12h14M12 5v14',close:'M6 6l12 12M6 18 18 6',
+ search:'M17 10a7 7 0 1 0-14 0 7 7 0 1 0 14 0M15 15l6 6',ok:'m4 12 5 5L20 6',
+ save:'M12 15V3M7 8l5-5 5 5M4 14v6h16v-6',copy:'M12 2v13m-5-5 5 5 5-5M4 14v6h16v-6',
+ tag:'M3 3h9l10 10-9 9L3 12ZM8 8h.01',clock:'M21 12a9 9 0 1 0-18 0 9 9 0 1 0 18 0M12 6v6l4 2',
+ merge:'M5 2v15M2 19a3 3 0 1 0 6 0 3 3 0 1 0-6 0M16 18a3 3 0 1 0 6 0 3 3 0 1 0-6 0M19 15C19 9 5 14 5 5'
+};
+const icon=k=>k?`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[k]}"/></svg>`:'';
+const btn=(a,t,i='',cls='',id='')=>`<button type="button" data-act="${a}" class="${cls}" data-id="${esc(id)}">${icon(i)}${esc(t)}</button>`;
+const tag=(s,c='',i='')=>`<span class="tag ${c}">${icon(i)}<span class="ell">${esc(s)}</span></span>`;
+const field=(title,s)=>`<label class="field"><span>${esc(title)}</span>${s}</label>`;
+const empty=s=>`<div class="empty">${esc(s)}</div>`;
+const now=()=>new Date().toISOString(), uid=()=>crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint32Array(4)),x=>x.toString(16).padStart(8,'0')).join('');
+const fmt=t=>new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(t)).replace('/','-');
+const size=n=>n>1048576?(n/1048576).toFixed(2)+' MB':Math.max(1,Math.round(n/1024))+' KB';
+const colors=['#367bec','#119784','#9762d4','#d8872e','#d1577a','#347eaa'];
+const presets=['#225cba','#0f776c','#f2a654'].map((accent,i)=>({format:'PartTree.Skin.1',accent,background:['#e5edf7','#d7ebe5','#202935'][i],mode:['light','light','dark'][i],font:[14,14,13][i],density:['standard','relaxed','compact'][i]}));
+let db, env, page='tree',selected='',filter='',focusFile='',query='',err='',lastTime='',seq=0,pending=new Map(),busy=false,toastTimer,versionOfView=0,codeFiles=[],watching=false;
+const rpc=(cmd,data={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});window.chrome.webview.postMessage({id,cmd,...data})});
+window.chrome.webview.addEventListener('message',e=>{
+ const {id,error,result,tick}=e.data;
+ if(tick){
+  if(db&&!document.body.classList.contains('locked')&&!busy&&!saving&&!$('dialog').open){
+   if(page==='nas'&&!nasView.loading)run(()=>reloadNas(true));
+   if(!watching&&proj()?.auto&&!proj().demo)run(()=>scan(true))
+  }
+  return
+ }
+ const a=pending.get(id);if(a){pending.delete(id);if(error)a.reject(Error(error));else a.resolve(result)}
+});
+function toast(s){clearTimeout(toastTimer);$('toast').textContent=s;$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,3900)}
+function warn(ex){console.error(ex);const msg=ex?.message||String(ex);if($('dialog').open&&$('formerr'))$('formerr').textContent=msg;else toast(msg)}
+async function run(fn){try{return await fn()}catch(e){warn(e)}}
+async function wait(text,fn){
+ if(busy) throw Error('正在处理其他操作，请稍等。');
+ busy=true;$('busy').hidden=false;$('busy').querySelector('span').textContent=text;
+ try{return await fn()} finally{busy=false;$('busy').hidden=true}
+}
+function modal(title,body,actions=''){
+ if($('dialog').open)$('dialog').close();
+ $('dialog').innerHTML=`<div class="dhead row between"><h2>${esc(title)}</h2>${btn('cancel','','close','icon-btn')}</div><div class="body">${body}<div class="error" id="formerr"></div></div>${actions?'<div class="actions">'+actions+'</div>':''}`;
+ $('dialog').showModal();$('dialog').querySelector('input[type=text],textarea')?.focus();
+}
+function closeModal(){$('dialog').close()}
+const confirmButtons=(a,t)=>btn('cancel','取消')+btn(a,t,'','primary');
+const proj=()=>db.projects.find(p=>p.id===db.current), byId=id=>proj().commits.find(c=>c.id===id), branch=id=>proj().branches.find(b=>b.id===id), work=()=>branch(proj().work), current=()=>byId(selected)||byId(work().head);
+const who=()=>proj().demo?'设计师 A':env.user;
+function sample(){
+ const p={id:'sample',demo:true,name:'手持终端',work:'a',auto:false,codes:[],commits:[],reviews:[],releases:[],
+ branches:[{id:'main',name:'主线',head:'R13'},{id:'a',name:'上壳优化',head:'S08',base:'R13'},{id:'b',name:'支架减重',head:'S07',base:'R12'},{id:'c',name:'接口调整',head:'S04',base:'R12'}]};
+ const files=['终端总装.SLDASM','上壳.SLDPRT','下壳.SLDPRT','控制板支架.SLDPRT','上壳.SLDDRW','密封圈.SLDPRT','支架.SLDDRW'];
+ p.files=files.map((f,i)=>({p:f,size:612003+i*250632,h:'sample'+i}));
+ p.codes=files.map((f,i)=>({p:f,code:'PT-02-0'+(10+i),id:'PT-'+('0000000'+(5201+i)).slice(-8)}));
+ const rows=[
+ ['R11','main','导入手持终端初始装配','项目负责人',[],[0,1,2,3,4,5,6]],
+ ['R12','main','确认整机装配间隙','项目负责人',['R11'],[0,2]],
+ ['S03','c','调整 USB-C 接口中心位置','设计师 B',['R12'],[1]],
+ ['S04','c','更新接口开孔与标注','设计师 B',['S03'],[1,4]],
+ ['S05','b','减小支架加强筋厚度','设计师 B',['R12'],[3]],
+ ['R13','main','合入接口调整方案','项目负责人',['R12','S04'],[0,1,4]],
+ ['S06','a','修正上壳卡扣配合间隙','设计师 A',['R13'],[1]],
+ ['S07','b','优化支架减重孔布局','设计师 B',['S05'],[3,6]],
+ ['S08','a','调整上壳开孔与圆角','设计师 A',['S06'],[1,4,0]]];
+ rows.forEach(([id,b,title,user,parents,nums],i)=>p.commits.push({id,b,title,user,parents,time:new Date(Date.now()-(rows.length-i)*4200000).toISOString(),key:id,count:7,bytes:9537250,changes:nums.map(j=>({p:files[j],op:i?'修改':'新增'}))}));
+ p.reviews=[{id:'first',ref:'S08',base:'R13',status:'待审核',time:p.commits.at(-1).time}];
+ p.releases=[{name:'V1.0 · 首轮打样',ref:'R12',time:p.commits[1].time}];
+ return p;
+}
+let saved='',saving=false;
+const gitCache=new Map();
+const canMigrate=()=>env.legacy&&!db.projects.some(p=>!p.demo);
+const refOf=c=>({key:c.key,version:c.id,project:proj().id});
+const oidOf=c=>db.git?.[proj().id]?.[c.id]||'';
+async function loadLog(p){
+ if(p.demo)return;
+ gitCache.delete(p.id);
+ const result=await rpc('gitLog',{project:p.id});
+ gitCache.set(p.id,result);
+ return result
+}
+async function openLog(){
+ const p=proj(), c=current();
+ const log=await wait('正在读取 Git 分支与标签…',()=>loadLog(p));
+ const ids=db.git[p.id];
+ const h=Object.keys(log.parents).length;
+ modal('Git 版本库',`<div class="row">${tag('已核对','good','ok')}<b>${esc(log.version)}</b></div>
+  <div class="note"><b>${h} 次提交　·　${p.branches.length} 条分支　·　${p.releases.length} 个发布标签</b><br>${esc(log.path)}</div>
+  <div><b>${esc(c.id)}　${esc(c.title)}</b><div class="mono muted" style="word-break:break-all">${esc(oidOf(c))}</div>
+  ${fact('父版本',log.parents[c.id].join(' + ')||'初始快照')}</div>
+  <div class="stack">${p.branches.map(b=>'<div class="row">'+icon('tree')+'<span class="grow ell">'+esc(b.name)+'</span><span class="mono">'+esc(log.heads[b.id])+' · '+esc(ids[log.heads[b.id]].slice(0,9))+'</span></div>').join('')}
+  ${p.releases.map((r,i)=>'<div class="row">'+icon('tag')+'<span class="grow ell">'+esc(r.name)+'</span><span class="mono">release/'+String(i+1).padStart(4,'0')+' → '+esc(r.ref)+'</span></div>').join('')}</div>
+  <p class="hint">Git 管理版本关系与清单。CAD 文件保存在本机对象库中，备份时请复制整个 vault 目录。请只通过 PartTree 提交与发布。</p>`,btn('githubSettings','GitHub 联动','tree')+btn('openData','存档目录','file')+btn('cancel','完成','','primary'))
+}
+async function githubSettings(){
+ const p=proj(),info=await wait('正在读取 GitHub 配置…',()=>rpc('githubInfo',{project:p.id}));
+ modal('GitHub 联动',`<p>同步当前项目的 Git 分支、提交历史和正式版标签。</p>
+ ${field('GitHub 仓库地址','<input type="text" id="githubRemote" maxlength="300" spellcheck="false" placeholder="https://github.com/组织/仓库.git">')}
+ <p class="hint">项目推送与软件反馈分开。HTTPS 使用当前 GitHub 账号，SSH 使用本机密钥。</p>
+  <div class="note">CAD 文件本体继续由 NAS 管理，本功能不会上传 SolidWorks 文件。</div>`,btn('cancel','取消')+btn('githubCheck','测试远端')+btn('githubSave','保存地址')+btn('githubPush','保存并推送','','primary'));
+ $('githubRemote').value=info.remote||'';
+}
+async function persist(){
+ if(saving)throw Error('正在保存，请稍后再试。');
+ saving=true;
+ const value=JSON.stringify(db);
+ try{
+  db.git=await rpc('save',{value});saved=JSON.stringify(db);
+  const p=proj(),log=gitCache.get(p.id);
+  if(!p.demo&&(!log||Object.keys(log.parents).length!==p.commits.length||Object.keys(log.refs).length!==p.branches.length+p.releases.length)){
+   try{await loadLog(p)}catch(e){err=e.message;warn(e)}
+  }
+ }catch(e){if(saved)db=JSON.parse(saved);throw Error('保存失败。'+e.message)}
+ finally{saving=false}
+}
+window.readTasks=()=>proj().tasks?structuredClone(proj().tasks):null;
+window.saveTasks=async data=>{proj().tasks=structuredClone(data);await persist();return true};
+window.isDemo=()=>!!proj().demo;window.projectName=()=>proj().name;
+function skin(s){
+ const dark=s.mode==='dark'||(s.mode==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);
+ const r=document.documentElement;r.classList.toggle('dark',dark);
+ let hex=s.accent;
+ const lum=k=>[1,3,5].map(i=>parseInt(k.slice(i,i+2),16)).reduce((a,v,i)=>a+v*[.299,.587,.114][i],0);
+ if(dark&&lum(hex)<142)hex='#'+hex.slice(1).match(/../g).map(x=>Math.round(122+parseInt(x,16)*.52).toString(16)).join('');
+ for(const [k,v] of Object.entries({blue:hex,on:lum(hex)>146?'#10243b':'white',fs:s.font+'px',panel:s.background,rh:({compact:63,standard:76,relaxed:86}[s.density])+'px'}))r.style.setProperty('--'+k,v);
+}
+async function preferences(){skin(db.skin);await rpc('prefs',{tray:db.tray?'yes':'no',interval:db.interval})}
+function resetView(){page='tree';filter=focusFile=query='';selected=work().head;lastTime=err=''}
+const sections={tree:'版本历史',file:'项目文件',check:'审核与发布',tasks:'任务大厅',nas:'NAS 共享',modules:'扩展模块',demo:'操作演练'};
+function chromeUI(){
+ const p=proj();
+ $('switcher').innerHTML=`<button data-act="switch">${icon('box')}<div class="grow"><b class="ell">${esc(p.name)}</b><small>${p.demo?'示例项目':'本地项目'}</small></div>${icon('down')}</button>`;
+ const n=p.reviews.filter(r=>r.status==='待审核').length;
+ const nav=['tree','file','check','tasks','nas'];if(env.modules?.length)nav.push('modules');
+ $('nav').innerHTML=nav.map(k=>`<button class="${page===k?'active':''}" data-act="${k}">${icon(k==='modules'?'box':k)}${sections[k]}${k==='check'&&n?'<span class="badge">'+n+'</span>':''}</button>`).join('');
+ document.querySelector('[data-act=demo]').innerHTML=icon('demo')+'操作演练';
+ document.querySelector('[data-act=demo]').classList.toggle('active',page==='demo');
+ document.querySelector('[data-act=feedback]').innerHTML=icon('feedback')+'快速反馈';
+ document.querySelector('[data-act=settings]').innerHTML=icon('settings')+'设置';
+ document.querySelector('#rail [data-act=exit]').innerHTML=icon('exit');
+ accountLabel();
+ $('crumb').innerHTML=icon('file')+`<span class="muted ell">${esc(p.name)}</span>`+icon('right')+`<b>${sections[page]}</b>`;
+ if(!p.demo)$('crumb').innerHTML+=btn('git','Git 版本库','tree','small');
+ else if(canMigrate())$('crumb').innerHTML+=btn('migrate','复制旧版项目','copy','small');
+ $('refresh').hidden=page==='demo'||page==='tasks'||page==='modules';$('refresh').innerHTML=icon('refresh')+(p.demo?'刷新':'检查变更');
+ if(page==='nas'){
+  $('crumb').innerHTML=icon('nas')+'<span>团队共享</span>'+icon('right')+'<b>NAS 共享</b>';
+  $('refresh').innerHTML=icon('refresh')+'立即刷新'
+ }
+ updateStatus()
+}
+function updateStatus(){
+ if(page==='nas'){nasStatus();return}
+ const p=proj();$('last').classList.toggle('alert',!!err);
+ $('last').textContent=err?'检查失败 · 点击查看':p.demo?'示例数据 · 仅本机':(p.auto?'每 '+db.interval+' 秒检查':'手动检查')+(lastTime?' · '+lastTime:'');
+ $('last').title=err||'';$('last').style.cursor=err?'pointer':'default';
+ $('last').onclick=()=>{if(err)modal('检查变更失败','<p>'+esc(err)+'</p>',btn('cancel','知道了'))};
+}
+const topBar=(sub,actions)=>`<div class="pagehead"><div class="grow"><h1>${sections[page]}</h1><p class="ell">${esc(sub)}</p></div><div class="row">${actions}</div></div>`;
+function render(){
+ const v=++versionOfView;
+ chromeUI();
+ const embedded=['tasks','demo'].includes(page);
+ $('page').classList.toggle('embedded',embedded);
+ if(embedded){
+  const f=document.createElement('iframe');f.title=sections[page];$('page').replaceChildren(f);
+  let content=new TextDecoder().decode(Uint8Array.from(atob(resource[page]),x=>x.charCodeAt(0)));
+  if(page==='tasks'){
+   const dark=document.documentElement.classList.contains('dark');
+   content=content.replace('@media(prefers-color-scheme:dark)',dark?'@media all':'@media not all')
+     .replace('</style>','html:root{--blue:'+getComputedStyle(document.documentElement).getPropertyValue('--blue')+';font-size:'+Number(db.skin.font)+'px}button.primary{color:'+getComputedStyle(document.documentElement).getPropertyValue('--on')+'}</style>');
+  }
+  f.srcdoc=content;return
+ }
+ if(page==='tree')historyPage();if(page==='file')run(()=>filesPage(v));if(page==='check')reviewPage();if(page==='nas')nasPage();if(page==='modules')modulesPage();
+}
+async function modulesPage(){
+ const rows=env.modules||[];
+ $('page').innerHTML=topBar('扩展模块运行在沙箱中，只能显示自定义页面。',btn('openModules','打开模块目录','file'))+
+ `<div class="pane padded"><h3>已安装模块</h3><p class="hint">模块不能访问 PartTree 文件、NAS 或 Git 权限。安装后刷新窗口即可识别。</p>
+ <div class="stack">${rows.map(m=>`<div class="option"><div class="grow"><b>${esc(m.name)}</b><small>${esc(m.id)} · v${esc(m.version)}${m.verified?' · 已校验':' · 未提供校验值'}</small><p>${esc(m.description||'')}</p></div>${btn('moduleOpen','打开','right','small',m.id)}</div>`).join('')||empty('尚未安装扩展模块。点击“打开模块目录”查看安装位置。')}</div></div>`;
+}
+async function openModule(id){
+ const content=await wait('正在打开扩展模块…',()=>rpc('moduleContent',{module:id}));
+ const f=document.createElement('iframe');f.title='扩展模块';f.sandbox='allow-scripts';f.srcdoc=content;$('page').replaceChildren(f);
+}
+function historyPage(){
+ const p=proj();
+ $('page').innerHTML=topBar('工作分支  /  '+work().name+'     ·     '+p.branches.length+' 条分支   ·   '+p.commits.length+' 个版本',btn('import','导入项目','file')+btn('new','新建分支','tree')+btn('commit','提交版本','save','primary'))+
+ `<div class="split"><div class="pane timeline"><div class="toolbar">
+ <select id="branchFilter" aria-label="筛选分支"><option value="">全部分支</option>${p.branches.map(b=>'<option value="'+esc(b.id)+'" '+(b.id===filter?'selected':'')+'>'+esc(b.name)+'</option>').join('')}</select>
+ <div class="find">${icon('search')}<input id="query" type="search" placeholder="搜索版本、说明或文件" value="${esc(query)}"></div>
+ <div class="stretch"></div>${focusFile?btn('clearFile','项目视角','close','small'):btn('file','按文件查看','box','small')}</div>
+ ${focusFile?'<div class="note ell" title="'+esc(focusFile)+'">文件历史　'+esc(focusFile)+'</div>':''}
+ <div class="headings"><div>分支图</div><div>版本与变更</div><div>提交人 / 时间</div></div>
+ <div id="list" class="scroll"></div></div><div class="pane detail" id="detail"></div></div>`;
+ const info=$('page').querySelector('.pagehead p');
+ info.innerHTML='工作分支　'+btn('switchWork',work().name,'down','link branchName')+
+    ' <span class="wide"> · '+p.branches.length+' 条分支</span> · '+p.commits.length+' 个版本';
+ if(!p.demo)info.innerHTML+='　'+btn('folder','打开目录','file','link wide',p.work);
+ $('query').oninput=e=>{query=e.target.value;graph()};
+ $('branchFilter').onchange=e=>{filter=e.target.value;graph()};graph();
+}
+function graph(){
+ const p=proj(), map=new Map(p.branches.map((b,i)=>[b.id,i]));
+ let rows=p.commits.slice().reverse().filter(c=>(!filter||c.b===filter||branch(filter)?.head===c.id)&&(!focusFile||c.changes.some(x=>x.p===focusFile))&&(!query||[c.id,c.title,c.user,branch(c.b).name,...c.changes.map(x=>x.p)].join(' ').toLowerCase().includes(query.trim().toLowerCase())));
+ const active=[...new Set(rows.map(c=>c.b))].sort((a,b)=>map.get(a)-map.get(b));
+ const width=Math.min(innerWidth<1060?88:140,Math.max(74,50+active.length*16));
+ $('list').parentElement.style.setProperty('--graph',width+'px');
+ if(!rows.length){$('list').innerHTML=empty('没有符合条件的版本');$('detail').innerHTML=empty('请选择其他分支或清除筛选');return}
+ if(!rows.some(c=>c.id===selected))selected=rows[0].id;
+ const h=parseInt(getComputedStyle(document.documentElement).getPropertyValue('--rh')),x=b=>active.length===1?width/2:19+(width-38)*active.indexOf(b)/(active.length-1),y=i=>(i+.5)*h;
+ const color=b=>colors[map.get(b)%colors.length],idx=new Map(rows.map((c,i)=>[c.id,i]));
+ let lines='',dots='';
+ rows.forEach((c,i)=>{
+  const xx=x(c.b),yy=y(i),col=color(c.b);
+  for(const parent of (gitCache.get(p.id)?.parents[c.id]||c.parents)){
+   const j=idx.get(parent);if(j==null)continue;
+   const b=rows[j].b,x0=x(b),y0=y(j),joint=c.parents.length>1,stroke=joint?color(b):col;
+   const start=joint?yy+h*.78:y0-h*.22, end=joint?yy+h*.22:y0-h*.78;
+   const seg=x0===xx?`L${xx} ${yy}`:`V${start} C${x0} ${(start+end)/2} ${xx} ${(start+end)/2} ${xx} ${end}V${yy}`;
+   lines+=`<path d="M${x0} ${y0}${seg}" stroke="${stroke}" stroke-width="2.3"/>`;
+   if(x0!==xx)lines+=`<path d="M${xx-3} ${yy+16}l3 -5 3 5" stroke="${stroke}" stroke-width="1.7"/>`;
+  }
+  if(c.id===selected)dots+=`<circle cx="${xx}" cy="${yy}" r="11" fill="${col}" opacity=".16"/>`;
+  dots+=`<circle cx="${xx}" cy="${yy}" r="${c.parents.length>1?6:4.7}" fill="${c.id===selected?col:'var(--paper)'}" stroke="${col}" stroke-width="2.5"/>`;
+  if(c.parents.length>1)dots+=`<circle cx="${xx}" cy="${yy}" r="2.5" fill="${col}"/>`;
+ });
+ const html=rows.map((c,i)=>{
+  const release=p.releases.find(r=>r.ref===c.id),approval=p.reviews.find(r=>r.ref===c.id&&r.status==='待审核');
+  return `<button class="commit ${c.id===selected?'sel':''}" data-act="node" data-id="${esc(c.id)}"><span></span><div class="grow"><span class="ctitle ell" title="${esc(c.title)}">${esc(c.title)}</span>
+  <div class="tags"><span class="mono">${esc(c.id)}</span><span class="tag" style="--tag:${color(c.b)}">${icon(c.parents.length>1?'merge':'tree')}<span class="ell">${esc(branch(c.b).name)}</span></span>${release?tag('正式版','good','tag'):approval?tag('待审核','amber'):c.auto?tag('自动','gray'):''}</div></div>
+  <div class="by grow"><div class="ell" title="${esc(c.user)}">${esc(c.user)}</div><small>${fmt(c.time)}</small></div></button>`;
+ }).join('');
+ const old=$('list').scrollTop;
+ $('list').innerHTML=`<div class="graph"><svg class="lanes" width="${width}" height="${rows.length*h}" fill="none" stroke-linejoin="round" stroke-linecap="round">${lines+dots}</svg>${html}</div>`;
+ $('list').scrollTop=old;details()
+}
+
+function art(){
+ const holes=[[12,12],[196,12],[12,101],[196,101],[56,92],[152,92]].map(([x,y])=>`<circle cx="${x}" cy="${y}" r="7" fill="#afc3da" stroke="#7491b1"/><circle cx="${x}" cy="${y}" r="4" fill="#36577a" stroke="#f9fcff" stroke-width="2"/>`).join('');
+ return `<div class="illustration"><svg viewBox="0 0 340 188" aria-label="上壳结构示意"><defs>
+ <linearGradient id="top" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#bacee5"/></linearGradient>
+ <linearGradient id="side"><stop stop-color="#809dbf"/><stop offset=".56" stop-color="#b3c9de"/><stop offset=".62" stop-color="#6a8fb5"/><stop offset="1" stop-color="#496b94"/></linearGradient></defs>
+ <g transform="matrix(.85 -.34 .82 .45 34 81)" stroke-linejoin="round" stroke="#557694" stroke-width="1.2">
+ <rect y="0" width="208" height="113" rx="16" transform="translate(-35 37)" fill="#26486a" opacity=".1" stroke="none"/>
+ ${[32,29,26,23,20,17,14,11,8,5,2].map((n,i)=>`<rect x="-${n}" y="${n}" width="208" height="113" rx="16" fill="url(#side)" stroke="${i===0||i===3?'#587493':'none'}"/>`).join('')}
+ <rect width="208" height="113" rx="16" fill="url(#top)"/><rect x="4" y="4" width="200" height="105" rx="13" fill="none" stroke="#fff" stroke-width="2"/>
+ <rect x="32" y="18" width="144" height="62" rx="8" fill="#3d5f84" stroke="#fff" stroke-width="2"/><path d="M33 44 53 23H166Q172 23 172 30V76H40Q33 76 33 69Z" fill="#83a5c8"/>
+ <path d="M33 54 56 29H158Q163 29 163 36V78H40Q33 78 33 69Z" fill="var(--panel)"/>${holes}
+ <rect x="76" y="87" width="56" height="10" rx="5" fill="#587ba1" stroke="#f8fbff" stroke-width="2"/><path d="M77 95h52" stroke="#abc5de" stroke-width="3"/>
+ </g></svg><small>示例结构</small></div>`
+}
+function fileIcon(path){
+ const kind=path.split('.').at(-1).toUpperCase().slice(-3);
+ return `<span class="ext" style="color:${kind==='ASM'?'#169880':kind==='PRT'?'#4383e3':'#b17a23'}">${esc(kind)}</span>`
+}
+const fact=(k,v)=>`<div class="fact"><span>${esc(k)}</span><span>${esc(v)}</span></div>`;
+function details(){
+ const c=current(),p=proj(),b=branch(c.b),r=p.reviews.find(r=>r.ref===c.id),pub=p.releases.find(r=>r.ref===c.id);
+ const foot=(p.demo?btn('demo','操作演练','demo'):btn('copy','取出副本','copy'))+
+ (c.b==='main'?btn('check','审核与发布','tag','primary'):r?.status==='待审核'?btn('check','查看审核','check','primary'):!r&&!c.auto?btn('apply','申请合并','merge','primary'):btn('file','版本文件','file','primary'));
+ $('detail').innerHTML=`<div class="dhead row between"><h3>版本详情</h3><span class="mono muted">${esc(c.id)}</span></div><div class="scroll padded">
+ <div class="row wrap">${tag(b.name,'','tree')}${r?tag(r.status,r.status==='已合入'?'good':'amber'):''}${pub?tag(pub.name,'good','tag'):''}</div>
+ <h2>${esc(c.title)}</h2><small>${esc(c.user)}　·　${new Date(c.time).toLocaleString('zh-CN',{hour12:false})}</small>
+ ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+btn('nasShare','共享此版本到 NAS','nas','small link')}
+ ${fact('来源版本',c.parents.join(' + ')||'初始快照')}${fact('文件总量',c.count+' 个　·　'+size(c.bytes))}
+ ${!p.demo&&b.path?fact('工作目录',b.path)+btn('folder','打开目录','file','link small',b.id):''}
+ ${r?.reason?'<div class="note">驳回理由　'+esc(r.reason)+'</div>':''}
+ <div class="divider"></div><div class="row between"><h4>本次变更 · ${c.changes.length}</h4>${btn('file','全部文件','right','link small')}</div>
+ ${c.changes.slice(0,30).map(x=>`<div class="fileline">${fileIcon(x.p)}<span class="grow ell" title="${esc(x.p)}">${esc(x.p.split('\\').at(-1))}</span>${tag(x.op,x.op==='移除'?'amber':x.op==='新增'?'good':'gray')}</div>`).join('')}
+ ${c.changes.length>30?'<small>仅显示前 30 项</small>':''}
+ </div><div class="foot">${foot}</div>`;
+}
+async function filesPage(v){
+ const p=proj(),c=current();
+ $('page').innerHTML=topBar(c.id+'  /  '+c.title,btn('tree','返回历史','tree')+(p.demo?'':btn('copy','取出副本','copy','primary')))+
+ `<div class="pane timeline grow"><div class="toolbar"><div class="find">${icon('search')}<input type="search" id="findFile" placeholder="查找文件或编码"></div><div class="grow"></div><small>${c.count} 个文件　·　${size(c.bytes)}</small></div><div class="scroll" id="fileRows">${empty('正在读取清单…')}</div></div>`;
+ const entries=p.demo?p.files:await rpc('files',refOf(c));
+ if(v!==versionOfView)return;
+ const codes=new Map(p.codes.map(x=>[x.p,x]));
+ codeFiles=entries.map(f=>({...f,...codes.get(f.p)}));
+ const draw=()=>{
+  const q=$('findFile').value.toLowerCase();
+  $('fileRows').innerHTML=`<table class="table"><thead><tr><th>文件 / 相对路径</th><th>自定义编码</th><th>大小</th><th>操作</th></tr></thead><tbody>${codeFiles.map((f,i)=>{
+   if(![f.p,f.id,f.code].join(' ').toLowerCase().includes(q))return '';
+   return `<tr><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${btn('code',f.code||'设置编码','','link',i)}</td><td style="white-space:nowrap">${size(f.size)}</td><td>${btn('focus','文件历史','tree','small',i)}</td></tr>`
+  }).join('')}</tbody></table>`;
+ };
+ $('findFile').oninput=draw;draw()
+}
+function reviewPage(){
+ const p=proj(), main=branch('main');
+ const rows=p.reviews.slice().reverse().map(r=>{
+  const c=byId(r.ref);
+  return `<div class="review"><div class="grow"><div class="row">${tag(r.status,r.status==='待审核'?'amber':r.status==='已合入'?'good':'gray')}<span class="mono muted">${esc(c.id)} → ${esc(r.base)}</span></div><h3>${esc(c.title)}</h3><small>${esc(branch(c.b).name)}　·　${esc(c.user)}　·　${fmt(r.time)}</small>${r.reason?'<small>驳回理由　'+esc(r.reason)+'</small>':''}</div>
+ <div class="row wrap">${btn('show','详情','','small',c.id)}${r.status==='待审核'?btn('reject','驳回','','small danger',r.id)+btn('approve','审核合入','merge','small primary',r.id):''}</div></div>`
+ }).join('');
+ $('page').innerHTML=topBar('本地模拟项目负责人   ·   当前主线 '+main.head,btn('release','发布正式版','tag','primary'))+
+ '<h3>合并申请</h3><div class="pane" style="flex:none">'+(rows||empty('暂无申请。可从分支的手动提交节点申请合并。'))+'</div><h3>正式版本</h3><div class="pane" style="flex:none">'+
+ (p.releases.slice().reverse().map(r=>`<div class="review">${tag('正式版','good','tag')}<div class="grow"><b>${esc(r.name)}</b><small>${esc(r.ref)}　·　${fmt(r.time)}</small></div>${btn('show','版本详情','','small',r.ref)}</div>`).join('')||empty('暂无正式版，合入主线后可单独发布。'))+'</div>';
+}
+function codeChanges(p,changes){
+ const known=new Set(p.codes.map(c=>c.p));
+ for(const x of changes)if(!known.has(x.p)&&x.op!=='移除'){p.codes.push({p:x.p,id:'PT-'+uid(),code:''});known.add(x.p)}
+}
+function nextId(main=false){
+ const items=proj().commits.filter(c=>c.id.startsWith(main?'R':'S'));return (main?'R':'S')+String(Math.max(0,...items.map(c=>+c.id.slice(1)))+1).padStart(2,'0')
+}
+function addReview(c){proj().reviews.push({id:uid(),ref:c.id,base:c.base||branch(c.b).base,status:'待审核',time:now()})}
+function addCommit(data,title,auto,apply){
+ const p=proj(),b=work(),last=byId(b.head);
+ const c={...data,base:b.base,id:nextId(),b:b.id,title,user:who(),parents:[last.id],time:now(),auto};
+ p.commits.push(c);b.head=c.id;codeChanges(p,c.changes);
+ if(apply)addReview(c);return c;
+}
+async function scan(background){
+ if(watching)return;const p=proj();
+ if(p.demo){render();toast('示例项目已刷新');return}
+ const b=work(),last=byId(b.head);
+ watching=true;
+ try{
+  if(!background)await loadLog(p);
+  const data=await rpc('capture',{token:b.token,key:last.key});
+  err='';lastTime=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+  if(data.key===last.key){if(!background)toast('文件内容没有变化，未增加版本。');return}
+  const c=addCommit(data,'自动记录 '+data.changes.length+' 个文件变更',true,false);
+  await persist();
+  if(page==='tree'&&!$('dialog').open){if(selected===last.id&&!filter&&!query&&!focusFile)selected=c.id;render()}
+  toast('工作分支已保存小版本 '+c.id);
+ }catch(e){err=e.message;if(!background)warn(e)}
+ finally{watching=false;updateStatus()}
+}
+function projectPicker(){
+ modal('切换项目',db.projects.map(p=>`<button class="option ${p===proj()?'chosen':''}" data-act="choose" data-id="${esc(p.id)}"><div class="grow"><b>${esc(p.name)}</b><small>${p.demo?'示例项目':esc(p.branches[1].path)}</small></div>${icon(p===proj()?'ok':'right')}</button>`).join(''),(canMigrate()?btn('migrate','复制旧版项目','copy'):'')+btn('import','导入本地项目','file','primary'))
+}
+let picking=null,actionId='',draft=null;
+async function pick(){
+ closeModal();
+ if(!env.gitVersion)throw Error('请先将 Git for Windows 安装到标准目录，重启后再导入项目。');
+ const a=await rpc('pick');if(!a)return;
+ const exists=db.projects.find(p=>p.branches.some(b=>b.token===a.token));
+ if(exists){await activate(exists.id);toast('已打开登记该目录的项目。');return}
+ picking=a;
+ modal('导入本地项目',field('项目名称',`<input type="text" id="title" maxlength="60" value="${esc(a.name)}">`)+`<div class="note">${esc(a.path)}</div><p class="hint">递归记录零件、装配体和工程图，原文件保持原位。库中会保存文件副本，文件夹之外的引用不会跟随。请先确认项目目录完整。</p><label class="row"><input type="checkbox" id="auto" checked>每 ${db.interval} 秒检查当前工作分支，变化时保存</label>`,confirmButtons('importOK','建立初始版本'))
+}
+function required(id='title'){const s=$(id).value.trim();if(!s)throw Error('请填写必填内容。');return s}
+async function activate(id){db.current=id;await persist();closeModal();resetView();render()}
+async function importOK(){
+ const name=required(),auto=$('auto').checked,a=picking;
+ closeModal();
+ await wait('正在校验文件并建立初始快照…',async()=>{
+  const data=await rpc('capture',{token:a.token,key:''});
+  const p={id:uid(),name,auto,demo:false,work:'a',codes:[],branches:[{id:'main',name:'主线',head:'R01'},{...a,name:'个人设计',id:'a',head:'R01',base:'R01'}],commits:[{...data,id:'R01',title:'导入初始装配与零件',user:env.user,time:now(),b:'main',parents:[]}],reviews:[],releases:[]};
+  codeChanges(p,data.changes);db.projects.push(p);await activate(p.id);toast('已保存初始版本，收录 '+data.count+' 个文件。')
+ })
+}
+function selectWork(){
+ const p=proj();return field('工作分支',`<select id="work">${p.branches.slice(1).map(b=>`<option value="${b.id}" ${b.id===p.work?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`)
+}
+async function beginCommit(){
+ const p=proj(),b=work(),last=byId(b.head);
+ const data=p.demo?{key:uid(),changes:[{p:p.files[1].p,op:'修改'}],count:7,bytes:last.bytes}:await wait('正在读取工作目录并比对版本…',()=>rpc('capture',{token:b.token,key:last.key}));
+ if(!p.demo&&data.key===last.key&&!last.auto){toast('工作目录没有新变更，未重复提交。');return}
+ let ref=last;
+ while(ref?.auto&&ref.b===b.id)ref=byId(ref.parents[0]);
+ let diff=data;
+ if(ref&&ref!==last)diff=await wait('正在核对上次手动提交以来的变化…',()=>rpc('capture',{token:b.token,key:ref.key}));
+ if(!p.demo&&!diff.changes.length){toast('与上一手动版本相同，未重复提交。');return}
+ draft={...diff,b:b.id};
+ modal('提交版本',`<div class="row">${tag(b.name,'','tree')}<span class="hint">${p.demo?'演示提交 · 不读取实际文件':esc(b.path)}</span></div>`+
+ field('修改说明','<textarea id="title" rows="3" maxlength="240" placeholder="说明本次修改内容"></textarea>')+
+ `<div class="note" style="max-height:170px;overflow:auto"><b>${diff.changes.length} 个文件变更</b>${diff.changes.map(x=>'<div>'+esc(x.op)+'　'+esc(x.p)+'</div>').join('')}</div><p class="hint">提交当前快照。提交后不会直接改变主线。</p>`,
+ btn('cancel','取消')+btn('onlyCommit','仅提交')+btn('sendCommit','提交并申请合并','','primary'));
+}
+async function commitOK(apply){
+ const title=required();
+ if(draft.b!==work().id)throw Error('工作分支已改变，请重新提交。');
+ const c=addCommit(draft,title,false,apply);await persist();closeModal();resetView();render();toast('已保存 '+c.id+(apply?'，已提交审核':''))
+}
+async function newBranch(){
+ const name=required(),p=proj(),c=current();
+ if(p.branches.some(b=>b.name.toLowerCase()===name.toLowerCase()))throw Error('分支名称已存在。');
+ closeModal();
+ const copy=p.demo?{}:await wait('正在创建分支工作副本…',()=>rpc('copy',{...refOf(c),branch:'yes'}));
+ if(!copy)return;
+ const id=uid();
+ const base=c.b==='main'?c.id:branch(c.b).head===c.id?branch(c.b).base:(p.commits.slice().reverse().find(m=>m.b==='main'&&m.parents.includes(c.id))?.id||c.base||branch(c.b).initialBase||branch(c.b).base);
+ p.branches.push({...copy,id,name,head:c.id,base});p.work=id;
+ await persist();resetView();render();
+ if(!p.demo)modal('分支工作副本已就绪','<p>请在以下目录的副本中继续设计，并在 SolidWorks 中核对引用。</p><div class="note">'+esc(copy.path)+'</div>',btn('cancel','完成')+btn('folder','打开目录','file','primary',id));else toast('已切换至 '+name)
+}
+async function decide(approve){
+ const p=proj(),r=p.reviews.find(x=>x.id===actionId),c=byId(r.ref),m=branch('main'),b=branch(c.b);
+ if(r.status!=='待审核')throw Error('申请已处理。');
+ if(approve){
+  if(r.base!==m.head)throw Error('主线已更新，请从当前主线新建分支，人工核对改动后再提交。');
+  const id=nextId(true);
+  p.commits.push({...c,id,b:'main',parents:[m.head,r.ref],time:now(),user:p.demo?'项目负责人':env.user,title:'合入 · '+c.title,auto:false});
+  m.head=id;r.status='已合入';r.result=id;b.initialBase??=b.base;b.base=id;
+ }else{
+  const reason=required();
+  r.status='已驳回';r.reason=reason;
+  const d=p.tasks??={schema:1,nextId:1,tasks:[],swaps:[],seedDemo:!!p.demo};
+  d.tasks.push({id:d.seedDemo?'FIX-'+c.id:'T-'+String(d.nextId++).padStart(3,'0'),title:'修改 '+c.id+' · '+c.title,description:reason,reason,assignee:c.user==='设计师 B'?c.user:'设计师 A',creator:'项目负责人',parentId:'',stage:'active',start:'',due:'',delivery:'',history:[{action:'合并驳回',actor:'项目负责人',detail:reason,time:now()}]});
+ }
+ await persist();closeModal();render();toast(approve?'已合入 '+m.head+'，正式版需另行发布。':'已生成修改待办，见任务大厅。')
+}
+
+function settings(){
+ const p=proj(),s=db.skin;
+ modal('本机设置',selectWork()+`<div class="note" id="workpath"></div>
+ <div class="row between"><label class="row"><input type="checkbox" id="auto" ${p.auto?'checked':''} ${p.demo?'disabled':''}>自动检查当前工作目录</label><label class="row"><input style="width:84px" type="number" id="interval" min="5" max="3600" value="${db.interval}"> 秒</label></div>
+ <label class="row"><input id="tray" type="checkbox" ${db.tray?'checked':''}>关闭窗口时最小化到托盘</label>
+ <div class="row between"><h3>外观</h3>${btn('skinIn','导入 JSON','','link small')}${btn('skinOut','导出 JSON','','link small')}</div>
+ <div class="row">${['工程蓝','松石绿','石墨橙'].map((x,i)=>btn('preset',x,'','small grow',i)).join('')}</div>
+ <div class="row wrap">
+ ${field('模式','<select id="mode"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select>')}
+ ${field('主题色','<input type="color" id="accent">')}${field('示意背景','<input type="color" id="background">')}
+ ${field('字号','<select id="font"><option>12</option><option>13</option><option>14</option><option>16</option></select>')}
+ ${field('间距','<select id="density"><option value="compact">紧凑</option><option value="standard">标准</option><option value="relaxed">宽松</option></select>')}
+ </div><small>本机存档　${esc(env.home)}</small>`,btn('openData','存档目录','file','link small')+btn('license','组件许可','','link small')+'<div class="grow"></div>'+confirmButtons('prefs','保存设置'));
+ $('work').onchange=()=>$('workpath').textContent=p.demo?'当前为示例项目。导入本机项目后可定时检查文件。':branch($('work').value).path;
+ $('work').onchange();setSkinFields(s)
+}
+function setSkinFields(s){
+ if(s.format!=='PartTree.Skin.1'||!['system','light','dark'].includes(s.mode)||![12,13,14,16].includes(+s.font)||!['compact','standard','relaxed'].includes(s.density)||![s.background,s.accent].every(x=>/^#[0-9a-f]{6}$/i.test(x)))throw Error('不支持的皮肤文件，请检查格式。');
+ for(const k of ['mode','accent','background','font','density'])$(k).value=s[k]
+}
+function formSkin(){return {format:'PartTree.Skin.1',mode:$('mode').value,accent:$('accent').value,background:$('background').value,font:+$('font').value,density:$('density').value}}
+async function action(a,id){
+ if(busy||saving||watching&&a!=='cancel')return toast('正在处理项目，请稍候。');
+ if(a==='exit')return rpc('exit');
+ if(a==='signIn')return loginGitHub();
+ if(!db||document.body.classList.contains('locked'))return;
+ if(a==='account'||a==='signOut'||a.startsWith('feedback'))return communityAction(a,id);
+ const p=proj(),c=current(),m=branch('main');
+ if(Object.hasOwn(sections,a)){closeModal();if(a==='tree'){query=filter=focusFile=''}page=a;render();return}
+ if(a.startsWith('nas')||(page==='nas'&&a==='refresh'))return nasAction(a,id);
+ switch(a){
+ case 'cancel':closeModal();break;
+ case 'settings':settings();break;
+ case 'license':modal('PartTree 0.4.0 · 第三方组件','<h3>'+esc(env.gitVersion||'Git for Windows 未安装')+'</h3><h3>Microsoft WebView2 SDK</h3><pre style="white-space:pre-wrap;font-size:12px">'+esc(await rpc('license'))+'</pre>',btn('cancel','关闭'));break;
+ case 'git':await openLog();break;
+ case 'githubSettings':await githubSettings();break;
+ case 'githubSave':{
+  const p=proj();await rpc('githubSet',{project:p.id,remote:$('githubRemote').value});closeModal();toast('GitHub 仓库地址已保存。');break;
+ }
+ case 'githubCheck':{
+  const p=proj(),remote=$('githubRemote').value;const check=await wait('正在检查 GitHub 远端…',()=>rpc('githubCheck',{project:p.id,remote}));
+  $('formerr').textContent='远端连接成功，发现 '+check.heads+' 个分支引用和 '+check.tags+' 个正式版标签。';break;
+ }
+ case 'githubPush':{
+  const p=proj();await rpc('githubSet',{project:p.id,remote:$('githubRemote').value});closeModal();await wait('正在推送 GitHub 分支和标签…',()=>rpc('githubPush',{project:p.id}));toast('GitHub 分支和正式版标签已同步。');break;
+ }
+ case 'migrate':modal('从 0.1 复制本机项目','<p>复制所有实际项目的历史、文件存档、任务和编码，并在新版中建立独立 Git 仓库。旧版数据和设计文件保持原样。</p><div class="note">存档会额外占用本机空间。工作目录仍指向原位置，新版暂时关闭自动检查。复制过程请保持旧库不变。</div><small>仅在新版尚未导入实际项目时提供此操作，示例数据与界面设置不会复制。</small>',confirmButtons('migrateOK','复制项目并建立 Git 历史'));break;
+ case 'migrateOK':{
+  if(!canMigrate())throw Error('当前库已有本机项目。');
+  closeModal();
+  await wait('正在复制存档、校验文件并重建 Git 历史…',async()=>{
+   const old=JSON.parse(await rpc('legacy'));
+   const real=old.projects.filter(x=>!x.demo);
+   if(!real.length)throw Error('旧版尚未导入实际项目。');
+   for(const x of real){x.auto=false;db.projects.push(x)}
+   await activate(real.find(x=>x.id===old.current)?.id||real[0].id);
+   toast('已复制 '+real.length+' 个项目，当前使用手动检查。')
+  });break
+ }
+ case 'switchWork':modal('切换工作分支','<p class="hint">切换后将检查所选分支的工作目录。其他目录保持原样，主线通过审核更新。</p>'+p.branches.slice(1).map(b=>`<button data-act="activateWork" data-id="${esc(b.id)}" class="option ${b.id===p.work?'chosen':''}"><div class="grow"><b>${esc(b.name)}　·　${esc(b.head)}</b><small>${esc(b.path||'示例分支')}</small></div>${icon(b.id===p.work?'ok':'right')}</button>`).join(''),btn('cancel','取消'));break;
+ case 'activateWork':p.work=id;await persist();closeModal();resetView();render();break;
+ case 'preset':setSkinFields(presets[id]);break;
+ case 'skinIn':{const s=await rpc('skinIn');if(s)setSkinFields(JSON.parse(s));break}
+ case 'skinOut':if(await rpc('skinOut',{value:JSON.stringify(formSkin(),null,2)}))$('formerr').textContent='已导出皮肤文件。';break;
+ case 'prefs':{
+  if(!$('interval').checkValidity()||!$('interval').value)throw Error('间隔需为 5 至 3600 秒的整数。');
+  const changed=p.work!==$('work').value;p.work=$('work').value;p.auto=$('auto').checked;
+  db.interval=+$('interval').value;db.tray=$('tray').checked;db.skin=formSkin();await persist();await preferences();closeModal();if(changed)resetView();render();toast('设置已保存');break
+ }
+ case 'openData':await rpc('openDir');break;
+ case 'openModules':await rpc('openModules');break;
+ case 'moduleOpen':await openModule(id);break;
+ case 'folder':await rpc('openDir',{token:branch(id).token});break;
+ case 'refresh':await scan(false);break;
+ case 'switch':projectPicker();break;
+ case 'choose':await activate(id);break;
+ case 'import':await pick();break;
+ case 'importOK':await importOK();break;
+ case 'commit':await beginCommit();break;
+ case 'sendCommit':case 'onlyCommit':await commitOK(a==='sendCommit');break;
+ case 'node':selected=id;graph();break;
+ case 'focus':focusFile=codeFiles[id].p;filter=query='';page='tree';render();break;
+ case 'clearFile':focusFile=filter=query='';render();break;
+ case 'show':resetView();selected=id;render();$('list')?.querySelector('.sel')?.scrollIntoView({block:'nearest'});break;
+ case 'copy':{
+  const v=await wait('正在校验并取出文件…',()=>rpc('copy',refOf(c)));
+  if(v)modal('已取出 '+c.id+' 的副本','<div class="note">'+esc(v.path)+'</div><p class="hint">目录结构已保留。请在 SolidWorks 中核对装配体和工程图的外部引用。</p>',btn('cancel','完成','','primary'));
+  break
+ }
+ case 'code':{
+  const f=codeFiles[id];actionId=id;
+  modal('文件编码','<b>'+esc(f.p)+'</b><div class="note">内部编码　'+esc(f.id)+'</div>'+field('自定义编码',`<input type="text" maxlength="60" id="title" value="${esc(f.code)}">`)+'<p class="hint">编码仅保存到本机索引。修改编码不会更改文件名、路径或 SolidWorks 属性。移动或重命名会按新文件登记。</p>',confirmButtons('codeOK','保存编码'));break
+ }
+ case 'codeOK':{
+  const value=$('title').value.trim(), f=codeFiles[actionId];
+  if(value&&p.codes.some(x=>x.id!==f.id&&x.code.toUpperCase()===value.toUpperCase()))throw Error('项目中已有相同编码。');
+  p.codes.find(x=>x.id===f.id).code=value;await persist();closeModal();render();break
+ }
+ case 'new':modal('从 '+c.id+' 新建分支',field('分支名称','<input type="text" id="title" maxlength="36" placeholder="例如：上壳方案 B">')+`<p class="hint">${p.demo?'从选定的示例节点分出一条新分支。':'请选择原工作目录以外的位置。软件将在其中新建文件夹，把选中版本取为独立工作副本。'} 创建成功后，自动切换工作分支。</p>`,confirmButtons('newOK',p.demo?'创建分支':'选择存放位置'));break;
+ case 'newOK':await newBranch();break;
+ case 'apply':addReview(c);await persist();render();toast('已提交审核。');break;
+ case 'reject':actionId=id;modal('驳回并生成修改待办',field('驳回理由（必填）','<textarea rows="4" id="title" maxlength="500" placeholder="请说明需要修改的内容"></textarea>')+'<small>将指派给对应模拟成员。本机项目默认使用“设计师 A”。</small>',confirmButtons('rejectOK','驳回并创建待办'));break;
+ case 'approve':{
+  actionId=id;const r=p.reviews.find(x=>x.id===id),ref=byId(r.ref);
+  if(!p.demo){
+   const d=await wait('Git 正在查找共同版本并比对文件…',()=>rpc('compare',refOf(ref)));
+   const blocked=r.base!==d.main||d.mainOnly>0||d.conflicts>0;
+   const rows=d.rows.map(x=>`<div class="fileline">${fileIcon(x.path)}<span class="grow" style="overflow-wrap:anywhere">${esc(x.path)}</span>${tag(x.kind,['双方改动','仅主线'].includes(x.kind)?'amber':'gray')}</div>`).join('');
+   modal('审核合入主线',`<h3>${esc(ref.title)}</h3><div class="note">共同版本 ${esc(d.ancestor)}　·　主线 ${esc(d.main)}　·　送审 ${esc(d.version)}</div>
+    <div class="row wrap">${tag(d.rows.length+' 个文件有差异')}${tag(d.conflicts+' 个双方改动',d.conflicts?'amber':'good')}${tag(d.mainOnly+' 个仅主线改动',d.mainOnly?'amber':'good')}</div>
+    <div style="max-height:26vh;overflow:auto">${rows||empty('两个版本的文件内容相同')}</div>
+    <p class="${blocked?'error':'hint'}">${blocked?'主线已变化或有待核对的修改，已停止合入。请从最新主线另开分支，手工整理后重新送审。':'合入后主线采用送审节点的全部文件，保留两个父版本。请在 SolidWorks 中核对装配关系。'}</p>`,
+    blocked?btn('cancel','返回'):confirmButtons('approveOK','确认合入'));break
+  }
+  modal('审核合入主线',`<h3>${esc(ref.title)}</h3><div class="note">${esc(ref.id)}　→　${esc(m.head)}　·　${ref.count} 个文件</div><p>采用送审节点的完整文件清单作为新主线。历史版本保留，不覆盖任何工作目录。请先核对文件差异。</p>`,confirmButtons('approveOK','确认合入'));break
+ }
+ case 'approveOK':await decide(true);break;
+ case 'rejectOK':await decide(false);break;
+ case 'release':modal('发布正式版',field('发布名称','<input type="text" id="title" maxlength="64" placeholder="例如：V1.0 打样版">')+'<p class="hint">将当前主线 '+esc(m.head)+' 标为本地正式版，后续修改不会改变此标记指向的文件。</p>',confirmButtons('releaseOK','确认发布'));break;
+ case 'releaseOK':{
+  const name=required();if(p.releases.some(r=>r.name===name))throw Error('发布名称已经存在。');
+  p.releases.push({name,ref:m.head,time:now()});await persist();closeModal();render();toast('已发布 '+name);break
+ }
+ }
+}
+document.addEventListener('click',e=>{const b=e.target.closest('button[data-act]');if(b&&!b.disabled)run(()=>action(b.dataset.act,b.dataset.id))});
+document.addEventListener('keydown',e=>{if(e.key==='F5'&&!$('dialog').open&&db&&!document.body.classList.contains('locked')){e.preventDefault();run(()=>action('refresh'))}});
+async function enterWorkspace(){
+ env=await rpc('init');nasView.generation=env.nasGeneration||0;saved=env.state;
+ db=saved?JSON.parse(saved):{schema:1,tray:true,interval:30,skin:presets[0],current:'sample',projects:[sample()]};
+ if(!saved)await persist();
+ await preferences();resetView();
+ if(!proj().demo){try{await loadLog(proj())}catch(e){err=e.message;warn(e)}}
+ render();document.body.classList.remove('locked');$('gate').replaceChildren();
+ beginFeedbackSync()
+}
+const ready=startAccount();
+ready.catch(e=>loginPage('',e.message));
