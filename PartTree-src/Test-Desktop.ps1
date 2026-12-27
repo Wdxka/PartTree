@@ -32,6 +32,13 @@ if ($process.ExitCode -ne 0 -or !$result.ok -or $result.error -or $result.errors
     throw "Test failure $($result.error)"
 }
 
+# Only the synthetic original belongs in the local pre-save directory.
+$backupFiles = @(Get-ChildItem -LiteralPath (Join-Path $run.FullName 'sw-recovery') -Recurse -File)
+if ($backupFiles.Count -ne 1 -or $backupFiles[0].Name -ne '上壳.SLDPRT' -or
+    [IO.File]::ReadAllText($backupFiles[0].FullName) -cne 'test part') {
+    throw 'SW pre-save copy is missing, changed or duplicated'
+}
+Write-Output 'Verified isolated SW pre-save copy'
 # Read the final archive independently of the writer, after the working copy changed.
 $packages = @(Get-ChildItem -LiteralPath (Join-Path $run.FullName 'deliveries') -File)
 if ($packages.Count -ne 1 -or $packages[0].Extension -ne '.zip') { throw 'Expected one complete delivery ZIP' }

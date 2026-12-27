@@ -12,6 +12,7 @@
   const deniedRpc=async (cmd,data={})=>{try{await rpc(cmd,data);return false}catch{return true}};
   const signIn=async name=>{$('loginName').value=name;await action('signIn')};
   test(!!$('loginName')&&await deniedRpc('init')&&await deniedRpc('feedbackList')&&await deniedRpc('nasList'),'首次登录前拦截项目、反馈和 NAS 访问');
+  test(await deniedRpc('swRead')&&await deniedRpc('swArm')&&await deniedRpc('swRecover'),'未登录时禁止连接或更改 SW');
   await screen('login');
   await mock('pending');
   $('loginName').value='test-member';
@@ -182,6 +183,33 @@
   test(current().user===env.user,'实际项目采用 GitHub 登录名记录版本作者');
   test(!proj().demo&&current().count===2,'导入中文子目录与临时文件过滤');
   test(/^[a-f0-9]{40}$/.test(oidOf(current()))&&gitCache.get(proj().id)?.heads?.main==='R01','初始化本地 Git 仓库与主线');
+  await action('sw');
+  test(!swView&&!$('swFile').textContent.includes('上壳')&&!($('page').querySelector('[data-act=swArmForm]')),'进入 SW 页面时不连接或授权');
+  await action('refresh');
+  test(swView.preview.relative==='零件\\上壳.SLDPRT'&&$('swRecovery').textContent.includes('1 分钟')&&!swView.armed,'读取模拟 SW 文档和自动恢复设置，默认不写回');
+  test(!('path' in swView.preview.document)&&!JSON.stringify(swView).includes(work().path),'文档绝对路径不交给渲染端');
+  await screen('sw');
+  const ticket=swView.preview.ticket;
+  test(await deniedRpc('swArm',{ticket,minutes:5})&&await deniedRpc('swRecover',{ticket,minutes:1}),'缺少确认时原生层拒绝写回授权和全局恢复修改');
+  await action('swRecoverForm');
+  test($('swMinutes').value==='1'&&$('dialog').textContent.includes('全局'),'全局恢复对话框保留已有的更短间隔并说明影响');
+  $('swMinutes').value='0';let invalidSw=false;try{await action('swRecover')}catch{invalidSw=true}
+  test(invalidSw&&$('dialog').open,'拦截无效的恢复间隔');
+  $('swMinutes').value='3';await action('swRecover');
+  test(!swView.warn&&$('swRecovery').textContent.includes('3 分钟')&&!$('dialog').open,'模拟接口应用并回读自动恢复间隔');
+  test(await deniedRpc('swArm',{ticket,minutes:5,confirmed:'yes'}),'更新状态后旧授权票据无效');
+  await action('swRead');await action('swArmForm');
+  invalidSw=false;try{await action('swArm')}catch{invalidSw=true}
+  test(invalidSw&&!swView.armed&&$('dialog').open,'必须明确允许向文档写入');
+  $('swConsent').checked=true;await screen('sw-confirm');await action('swArm');
+  test(swView.armed&&swView.minutes===5&&$('nav').querySelector('.swArmed')&&!$('dialog').open,'仅对已确认的活动文档启用，侧栏标识运行状态');
+  await screen('sw-armed');
+  await action('swStop');
+  test(!swView.armed&&!$('nav').querySelector('.swArmed')&&!(await rpc('swState')).armed,'停止自动保存立即解除绑定');
+  await action('refresh');await action('swHelp');
+  test($('dialog').textContent.includes('另存')&&$('dialog').textContent.includes('引用'),'恢复说明指导独立另存和装配复核');closeModal();
+  await action('swHistory');
+  test(page==='tree'&&focusFile==='零件\\上壳.SLDPRT','当前文档直达已存版本历史');await action('tree');
   const firstId=oidOf(current());
   const badIndex=structuredClone(db),badCodes=badIndex.projects.find(x=>x.id===db.current).codes;
   const originalId=badCodes[0].id;badCodes[0].id='PT-CHANGED';
@@ -194,7 +222,14 @@
   await action('file');await until(()=>$('fileRows')?.querySelector('td'));test(codeFiles.length===2,'按 Git 提交读取机械文件清单');await action('tree');
   await action('refresh');test(proj().commits.length===1,'无变化不增版');
   await rpc('prefs',{tray:'yes',interval:5});
-  await rpc('mutate');await until(()=>proj().commits.length===2&&!watching);
+  await action('sw');await action('swRead');await action('swArmForm');$('swConsent').checked=true;await action('swArm');
+  const timed=await rpc('swAdvance');
+  test(timed.armed&&!timed.warn&&timed.lastSaved&&swView.lastSaved===timed.lastSaved&&$('swMessage').textContent.includes('已保存到工作目录'),'空闲模拟写回后状态与界面一致');
+  await screen('sw-saved');
+  test((await rpc('swAdvance')).status.includes('没有待保存')&&!proj().commits.some(c=>c.auto),'无修改跳过写入，保存文件不直接创建项目版本');
+  await action('swStop');await action('tree');
+  await until(()=>proj().commits.length===2&&!watching);
+  await scan(true);test(proj().commits.length===2&&current().auto,'SW 写回后生成一个自动小版本，重复检查不再增版');
   await preferences();test(proj().commits.length===2&&current().changes.length===1,'实际轮询自动版本与差异清单（5 秒）');
   await screen('local');
   await action('commit');$('title').value='确认孔位';$('changeType').value='dimension';$('changeImpact').value='high';$('changeVerification').value='verified';$('changeReason').value='修正上壳开孔与接口干涉';$('changeScope').value='上壳零件、总装和工程图';$('changeEvidence').value='装配试装并复核工程图';await action('sendCommit');
@@ -206,8 +241,12 @@
   await action('meetingSwap');await until(()=>meetingState.ready);
   test(meetingState.right==='R01'&&meetingState.rows[0].before.h!==meetingState.rows[0].after.h,'基准与评审版本互换并重新比对');
   await action('tree');
+  await action('sw');await action('swRead');await action('swArmForm');$('swConsent').checked=true;await action('swArm');await action('tree');
+  test(swView.armed,'浏览其他页面仍保留 SW 会话');
   const first=proj().reviews[0].id;
   await action('new');$('title').value='试装分支';await action('newOK');closeModal();
+  test(!(await rpc('swState')).armed&&!swView.armed,'新建并切换分支时取消原 SW 授权');
+  await action('sw');await action('swRead');test(!swView.preview.relative&&$('page').textContent.includes('不在本项目'),'禁止向其他工作分支写回');await action('tree');
   test(work().path.includes('copies')&&work().head==='S02','新分支建立独立工作副本');
   await action('switchWork');test($('dialog').textContent.includes('个人设计')&&$('dialog').textContent.includes('个本地版本')&&$('dialog').textContent.includes('基于当前主线')&&!$('dialog').textContent.includes('已同步'),'切换分支时区分本地记录和主线基准');await action('activateWork','a');
   test(work().name==='个人设计'&&work().path.endsWith('fixture'),'工作分支切换');
@@ -404,6 +443,8 @@
   await action('prefs');await screen('compact-large');
   test(['.detail .foot','.detail .dhead','.toolbar','.engineering-strip'].every(x=>{const el=document.querySelector(x);return el.scrollWidth<=el.clientWidth}),'窄窗口大字号工具栏和操作按钮完整可见');
   test(document.documentElement.scrollWidth===innerWidth&&$('page').scrollWidth===$('page').clientWidth,'窄窗口无水平溢出');
+  await action('sw');await action('refresh');await screen('sw-compact');
+  test($('page').scrollWidth===$('page').clientWidth&&!$('page').querySelector('[data-act=swArmForm]'),'深色紧凑大字号可查看 SW 状态，示例项目不可自动写回');
   test(errors.length===0,'未捕获界面错误检查');
   await report(true)
  }catch(e){await report(false,e)}

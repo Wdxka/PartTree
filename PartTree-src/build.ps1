@@ -71,9 +71,9 @@ try {
     $opts += "/resource:$sdk\lib\net462\$dll,$dll"
   }
   $opts += "/resource:$sdk\runtimes\win-x64\native\WebView2Loader.dll,WebView2Loader.dll"
-  foreach ($name in 'index.html','app.js','community.js','nas.js','engineering.js','checks.js','ui.css','Tasks.html','Demo.html') { $opts += "/resource:$name,$name" }
+  foreach ($name in 'index.html','app.js','community.js','nas.js','engineering.js','solidworks.js','checks.js','ui.css','Tasks.html','Demo.html') { $opts += "/resource:$name,$name" }
   foreach ($name in 'LICENSE.txt','NOTICE.txt') { $opts += "/resource:$sdk\$name,$name" }
-  & $csc @opts Bootstrap.cs Desktop.cs Store.cs GitRunner.cs GitVault.cs LegacyImport.cs NasSettings.cs GitHubLink.cs GitHubSession.cs ModuleStore.cs FeedbackStore.cs NasStore.cs NasProbe.cs NasOutbox.cs DeliveryPack.cs Resolution.cs
+  & $csc @opts Bootstrap.cs Desktop.cs Store.cs CadMonitor.cs GitRunner.cs GitVault.cs LegacyImport.cs NasSettings.cs GitHubLink.cs GitHubSession.cs ModuleStore.cs FeedbackStore.cs NasStore.cs NasProbe.cs NasOutbox.cs DeliveryPack.cs Resolution.cs SolidWorks2024.cs SwWorker.cs SwFiles.cs SwProtection.cs SwFixture.cs
   if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
   $binary = Get-Item -LiteralPath $target
   if ($binary.VersionInfo.FileVersion -ne $identity.version) { throw 'Assembly and manifest version mismatch' }

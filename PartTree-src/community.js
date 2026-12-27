@@ -10,6 +10,7 @@ function accountLabel(){
 function loginPage(name='',problem=''){
  clearInterval(syncTimer);clearInterval(loginTimer);loginCancelling=false;
  document.body.classList.add('locked');closeModal();
+ swView=null;swBusy=false;
  db=env=null;saved=query=filter=focusFile=selected=lastTime=err=reportKey=actionId='';versionOfView++;
  codeFiles=[];draft=picking=resolutionDraft=incoming=null;gitCache.clear();
  Object.assign(meetingState,{project:'',left:'',right:'',q:'',op:'',kind:'',rows:[],ready:false});

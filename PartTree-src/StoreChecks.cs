@@ -153,9 +153,67 @@ namespace PartTree {
             Check(f.Store.Snapshot(f.Token) == key, "Snapshot did not recover when the writer released the file");
         }
 
+        static void MidSaveProtection(Fixture f) {
+            string name="part.SLDPRT",path=Path.Combine(f.Work,name);
+            f.Write(name,"before");
+            string key=f.Store.Snapshot(f.Token);
+            var time=File.GetLastWriteTimeUtc(path);
+            Reject<IOException>(()=>f.Store.Snapshot(f.Token,null,(entry,hash)=>{
+                System.Threading.Thread.Sleep(25);
+                f.Write(name,"second");
+                File.SetLastWriteTimeUtc(path,time);
+            }),"保存期间工作目录发生了变化");
+            Check(f.Store.Snapshot(f.Token)!=key,"changes after a rejected snapshot were lost");
+        }
+
+        static void WatchAndSharedRead(Fixture f) {
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            for(int i=0;i<96;i++)f.Write(@"组件\part"+i+".SLDPRT",i.ToString("000")+new String('A',131069));
+            f.Write("主装配.SLDASM","asm");f.Write("工程图.SLDDRW","drw");
+            string file=Path.Combine(f.Work,@"组件\part0.SLDPRT");
+            string initial;
+            // Imitate SW holding a read/write handle after Ctrl+S.
+            using(var open=File.Open(file,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite))
+                initial=f.Store.Snapshot(f.Token);
+            using(var watcher=new CadMonitor()) {
+                var json=Store.Json();
+                Func<string,CaptureResult> poll=key=>json.Deserialize<CaptureResult>(json.Serialize(watcher.Poll(f.Store,f.Token,key)));
+                Check(poll(initial).key==initial,"initial scan");
+                long first=f.Store.FilesHashed;
+                clock.Restart();
+                for(int n=0;n<100;n++)Check(poll(initial).key==initial,"unchanged check");
+                Console.WriteLine("98 CAD files, 100 unchanged polls, content reads "+(f.Store.FilesHashed-first)+", ms "+clock.ElapsedMilliseconds);
+                Check(f.Store.FilesHashed==first,"unchanged CAD was re-read");
+                f.Write("~$主装配.SLDASM","SW lock");
+                var time=File.GetLastWriteTimeUtc(file);
+                f.Write(@"组件\part0.SLDPRT","000"+new String('B',131069));File.SetLastWriteTimeUtc(file,time);
+                Check(System.Threading.SpinWait.SpinUntil(()=>watcher.Events>0,2000),"missed notification");
+                Check(poll(initial).key==null,"saved while writer still active");
+                System.Threading.Thread.Sleep(1750);
+                var changed=poll(initial);
+                Check(changed.key!=null&&changed.key!=initial&&changed.changes.Count==1,"missed same-size timestamp-preserving edit");
+                Check(f.Store.FilesHashed-first==1,"unrelated files hashed");
+                Console.WriteLine("1 changed file, content reads "+(f.Store.FilesHashed-first));
+                // Simulate a failed persist. The index still points at the old key.
+                Check(poll(initial).key==changed.key,"failed commit swallowed edit");
+                Directory.Move(Path.Combine(f.Work,"组件"),Path.Combine(f.Work,"部件"));
+                System.Threading.Thread.Sleep(1750);
+                var renamed=poll(changed.key);
+                Check(renamed.key!=null&&renamed.changes.Count==192,"folder rename");
+                long prior=f.Store.FilesHashed;
+                watcher.Invalidate();
+                Check(poll(renamed.key).key==renamed.key&&f.Store.FilesHashed-prior==98,"overflow should rescan");
+                prior=f.Store.FilesHashed;
+                Check(f.Store.Snapshot(f.Token)==renamed.key&&f.Store.FilesHashed-prior==98,"manual check must rehash");
+                watcher.CheckScope(null);
+                prior=f.Store.FilesHashed;
+                Check(poll(renamed.key).key==renamed.key&&f.Store.FilesHashed-prior==98,"switch should release stale cache");
+            }
+        }
+
         public static int Main(string[] args) {
             string root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data-" + Guid.NewGuid().ToString("N"));
-            var cases = new Action<Fixture>[] { ChangesAndDeduplication, RestoreAndPersistence, NestedRestore, Integrity, EmptyAndLocked };
+            var cases = new Action<Fixture>[] { ChangesAndDeduplication, RestoreAndPersistence, NestedRestore, Integrity, EmptyAndLocked, MidSaveProtection, WatchAndSharedRead };
             Console.WriteLine("Test data: " + root);
             int failures = 0;
             foreach (var test in cases) {

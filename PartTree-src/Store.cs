@@ -5,8 +5,44 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace PartTree {
+    // File identity and NTFS change time survive a user-visible timestamp
+    // being restored. The handle requests only metadata, never a write lock.
+    static class CadStamp {
+        [StructLayout(LayoutKind.Sequential)]
+        struct Info {
+            public uint attributes,createdLo,createdHi,accessedLo,accessedHi,writtenLo,writtenHi,
+                volume,sizeHi,sizeLo,links,indexHi,indexLo;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct Basic { public long created,accessed,written,changed; public uint attributes; }
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+        static extern SafeFileHandle CreateFile(string path,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
+        [DllImport("kernel32.dll",SetLastError=true)]
+        static extern bool GetFileInformationByHandle(SafeFileHandle handle,out Info info);
+        [DllImport("kernel32.dll",SetLastError=true)]
+        static extern bool GetFileInformationByHandleEx(SafeFileHandle handle,int kind,out Basic info,int bytes);
+        internal const FileAttributes UnsafeAttributes=FileAttributes.ReparsePoint|FileAttributes.Directory|FileAttributes.ReadOnly|FileAttributes.Offline|FileAttributes.Temporary;
+        internal static string Read(string path,bool writable,out long length) {
+            // FILE_READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING, OPEN_REPARSE_POINT
+            using(var f=CreateFile(path,0x80,7,IntPtr.Zero,3,0x00200000,IntPtr.Zero)) {
+                Info i;Basic b;
+                if(f.IsInvalid||!GetFileInformationByHandle(f,out i)||!GetFileInformationByHandleEx(f,0,out b,Marshal.SizeOf(typeof(Basic))))
+                    throw new IOException("无法确认工作文件状态，请核对权限和文件位置。");
+                var flags=(FileAttributes)i.attributes;
+                if((flags&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
+                    throw new IOException("发现链接或云占位文件，无法保证快照完整。");
+                if(writable && ((flags&UnsafeAttributes)!=0||i.links!=1||b.changed<=0))
+                    throw new IOException("只读、链接、占位文件或不可靠的时间戳，已禁止写回。");
+                length=((long)i.sizeHi<<32)|i.sizeLo;
+                return String.Join("-",i.volume,i.indexHi,i.indexLo,b.created,b.written,b.changed,length);
+            }
+        }
+    }
+
     // The renderer only gets opaque folder handles. All output paths are chosen
     // by the native picker and restores always go into a fresh subdirectory.
     sealed class Store {
@@ -70,7 +106,7 @@ namespace PartTree {
             if(!roots.TryGetValue(token,out dir)) throw new IOException("工作目录未登记。");
             return LocalFolder(dir);
         }
-        static bool Cad(string rel) {
+        internal static bool Cad(string rel) {
             var name = Path.GetFileName(rel);
             return !name.StartsWith("~") && !name.StartsWith(".") && types.Contains(Path.GetExtension(name).ToLowerInvariant());
         }
@@ -82,7 +118,9 @@ namespace PartTree {
                 }
                 if (item is DirectoryInfo) ListCad((DirectoryInfo)item,prefix,all);
                 else if (Cad(item.Name)) {
-                    all.Add(new Entry { p = item.FullName.Substring(prefix), size = ((FileInfo)item).Length, h = item.LastWriteTimeUtc.Ticks.ToString() });
+                    long length;
+                    string stamp=CadStamp.Read(item.FullName,false,out length);
+                    all.Add(new Entry { p=item.FullName.Substring(prefix),size=length,h=stamp });
                 }
             }
         }
@@ -100,9 +138,13 @@ namespace PartTree {
             if (id == null || !Regex.IsMatch(id,@"\A[a-f0-9]{64}\z")) throw new InvalidDataException("版本标识无效。");
         }
         internal string ObjectPath(string hash) { CheckId(hash); return Path.Combine(objects,hash.Substring(0,2),hash); }
+        internal long FilesHashed {get; private set;}
         string Put(string file, long size) {
-            using (var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read,131072,FileOptions.SequentialScan)) {
+            // SolidWorks keeps an open write handle even after a successful
+            // Ctrl+S. Do not lock it out of the next save or rename.
+            using (var f = new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,131072,FileOptions.SequentialScan)) {
                 if (f.Length != size || size == 0) throw new IOException("文件正在保存或为空，稍后重试。 " + file);
+                FilesHashed++;
                 var hash = Sha(f);
                 var dst = ObjectPath(hash);
                 if (File.Exists(dst)) {
@@ -122,12 +164,20 @@ namespace PartTree {
             }
         }
         public string Snapshot(string token) {
+            return Snapshot(token,null,null);
+        }
+        internal string Snapshot(string token,Func<Entry,string> reuse,Action<Entry,string> remember) {
             var dir = Folder(token);
             var list = Enumerate(dir);
             if (list.Count == 0) throw new IOException("没有可记录的 SolidWorks 零件、装配体或工程图。原有版本已保留。");
             var serializer = Json();
             var before = serializer.Serialize(list);
-            foreach(var item in list) item.h = Put(Path.Combine(dir,item.p),item.size);
+            foreach(var item in list) {
+                string hash=reuse==null?null:reuse(item);
+                if(hash==null)hash=Put(Path.Combine(dir,item.p),item.size);
+                if(remember!=null)remember(item,hash);
+                item.h=hash;
+            }
             if (before != serializer.Serialize(Enumerate(dir))) throw new IOException("保存期间工作目录发生了变化，请重试。");
             var body = serializer.Serialize(list);
             var key = Program.Hash(Program.Utf.GetBytes(body));
@@ -149,6 +199,9 @@ namespace PartTree {
         public object Capture(string token,string previous,string expected=null) {
             var key = Snapshot(token);
             if(expected!=null&&expected!=key)throw new IOException("接收副本与共享版本不一致。请核对文件后重新取出。");
+            return Changes(previous,key);
+        }
+        internal object Changes(string previous,string key) {
             var files = Files(key);
             var old = Files(previous).ToDictionary(e => e.p, e => e.h);
             var changes = new List<object>();

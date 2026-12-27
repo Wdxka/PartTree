@@ -1,6 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id), esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+ sw:'M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5l-8-3Zm-4 9 3 3 5-6',
  meeting:'M9 3H4v18h5M15 3h5v18h-5M12 2v20M7 8l-2 2 2 2M17 12l2 2-2 2',
  nas:'M3 3h18v7H3zM3 14h18v7H3zM6 6.5h1m3 0h1M6 17.5h1m3 0h1',
  tree:'M6 7v9a3 3 0 1 0 2 0M3 5a3 3 0 1 0 6 0 3 3 0 1 0-6 0M16 6a3 3 0 1 0 6 0 3 3 0 1 0-6 0M19 9c0 6-12 2-12 7',
@@ -31,6 +32,7 @@ const presets=['#225cba','#0f776c','#f2a654'].map((accent,i)=>({format:'PartTree
 let db, env, page='tree',selected='',filter='',focusFile='',query='',bookmarkOnly=false,err='',lastTime='',seq=0,pending=new Map(),busy=false,toastTimer,versionOfView=0,codeFiles=[],watching=false;
 const rpc=(cmd,data={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});window.chrome.webview.postMessage({...data,cmd,id})});
 window.chrome.webview.addEventListener('message',e=>{
+ if(e.data.swState){receiveSw(e.data.swState);return}
  if(e.data.authStage){loginProgress(e.data.authStage,e.data.seconds);return}
  const {id,error,result,tick}=e.data;
  if(tick){
@@ -162,7 +164,7 @@ function skin(s){
 }
 async function preferences(){skin(db.skin);await rpc('prefs',{tray:db.tray?'yes':'no',interval:db.interval})}
 function resetView(){page='tree';filter=focusFile=query='';bookmarkOnly=false;selected=work().head;lastTime=err=''}
-const sections={tree:'版本历史',file:'项目文件',meeting:'设计评审',check:'审核与发布',tasks:'任务大厅',nas:'NAS 共享',modules:'扩展模块',demo:'操作演练'};
+const sections={tree:'版本历史',file:'项目文件',meeting:'设计评审',check:'审核与发布',tasks:'任务大厅',nas:'NAS 共享',sw:'SW 保存保护',modules:'扩展模块',demo:'操作演练'};
 function branchWorkStatus(p,b,lookup=new Map(p.commits.map(c=>[c.id,c]))){
  const pending=p.reviews.filter(r=>r.status==='待审核'&&lookup.get(r.ref)?.b===b.id).length;
  let head=lookup.get(b.head),autos=0;
@@ -194,14 +196,14 @@ function chromeUI(){
  const p=proj();
  $('switcher').innerHTML=`<button data-act="switch">${icon('box')}<div class="grow"><b class="ell">${esc(p.name)}</b><small>${p.demo?'示例项目':'本地项目'}</small></div>${icon('down')}</button>`;
  const n=p.reviews.filter(r=>r.status==='待审核').length;
- const nav=['tree','file','meeting','check','tasks','nas'];if(env.modules?.length)nav.push('modules');
+ const nav=['tree','file','meeting','check','tasks','sw','nas'];if(env.modules?.length)nav.push('modules');
  $('nav').innerHTML=nav.map(k=>`<button class="${page===k?'active':''}" data-act="${k}">${icon(k==='modules'?'box':k)}${sections[k]}${k==='nas'?'<span class="badge" id="queueBadge" hidden></span>':''}${k==='check'&&n?'<span class="badge">'+n+'</span>':''}</button>`).join('');
  document.querySelector('[data-act=demo]').innerHTML=icon('demo')+'操作演练';
  document.querySelector('[data-act=demo]').classList.toggle('active',page==='demo');
  document.querySelector('[data-act=feedback]').innerHTML=icon('feedback')+'快速反馈';
  document.querySelector('[data-act=settings]').innerHTML=icon('settings')+'设置';
  document.querySelector('#rail [data-act=exit]').innerHTML=icon('exit');
- accountLabel();queueStatus();
+ accountLabel();queueStatus();swBadge();
  $('crumb').innerHTML=icon('file')+`<span class="muted ell">${esc(p.name)}</span>`+icon('right')+`<b>${sections[page]}</b>`;
  if(!p.demo)$('crumb').innerHTML+=btn('git','Git 版本库','tree','small');
  else if(canMigrate())$('crumb').innerHTML+=btn('migrate','复制旧版项目','copy','small');
@@ -210,9 +212,11 @@ function chromeUI(){
   $('crumb').innerHTML=icon('nas')+'<span>团队共享</span>'+icon('right')+'<b>NAS 共享</b>';
   $('refresh').innerHTML=icon('refresh')+'立即刷新'
  }
+ if(page==='sw')$('refresh').innerHTML=icon('refresh')+(swView?.preview?'重新读取':'读取 SW');
  updateStatus()
 }
 function updateStatus(){
+ if(page==='sw'){swStatus();return}
  if(page==='nas'){nasStatus();return}
  $('refresh').disabled=false;
  const p=proj();$('last').classList.toggle('alert',!!err);
@@ -236,7 +240,7 @@ function render(){
   }
   f.srcdoc=content;return
  }
- if(page==='meeting')meetingPage(v);if(page==='tree')historyPage();if(page==='file')run(()=>filesPage(v));if(page==='check')reviewPage();if(page==='nas')nasPage();if(page==='modules')modulesPage();
+ if(page==='meeting')meetingPage(v);if(page==='tree')historyPage();if(page==='file')run(()=>filesPage(v));if(page==='check')reviewPage();if(page==='nas')nasPage();if(page==='modules')modulesPage();if(page==='sw')swPage();
 }
 async function modulesPage(){
  const rows=env.modules||[];
@@ -438,7 +442,8 @@ async function scan(background){
  watching=true;
  try{
   if(!background)await loadLog(p);
-  const data=await rpc('capture',{token:b.token,key:last.key});
+  const data=await rpc('capture',{token:b.token,key:last.key,background:background?'yes':'no'});
+  if(data.deferred)return;
   if(!db||p!==proj()||b!==work()||b.head!==last.id||saving||$('dialog').open)return;
   err='';lastTime=new Date().toLocaleTimeString('zh-CN',{hour12:false});
   if(data.key===last.key){if(!background)toast('文件内容没有变化，未增加版本。');return}
@@ -620,6 +625,7 @@ async function action(a,id){
  const p=proj(),c=current(),m=branch('main');
  if(Object.hasOwn(sections,a)){closeModal();if(a==='meeting')chooseMeeting();if(a==='tree'){query=filter=focusFile='';bookmarkOnly=false}page=a;render();return}
  if(a.startsWith('meeting'))return meetingAction(a,id);
+ if(/^sw[A-Z]/.test(a)||(page==='sw'&&a==='refresh'))return swAction(a);
  if(['approve','approveOK','release','releaseOK','reject','rejectOK'].includes(a))requireOwner(p);
  if(a.startsWith('nas')||(page==='nas'&&a==='refresh'))return nasAction(a,id);
  switch(a){

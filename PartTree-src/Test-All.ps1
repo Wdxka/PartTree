@@ -20,7 +20,7 @@ try {
         & node --check $script.FullName
         if ($LASTEXITCODE) { throw "Syntax check failed for $($script.Name)" }
     }
-    foreach ($name in 'StoreChecks','GitChecks','NasChecks','NasListChecks','NasRaceChecks','GitHubPushChecks','EngineeringChecks') {
+    foreach ($name in 'StoreChecks','GitChecks','NasChecks','NasListChecks','NasRaceChecks','GitHubPushChecks','EngineeringChecks','SwChecks') {
         $exe = Join-Path $out.FullName "$name.exe"
         $options = @('/nologo','/codepage:65001','/r:System.Web.Extensions.dll',"/out:$exe")
         $files = @('Store.cs','GitRunner.cs','GitVault.cs','GitHubLink.cs',"$name.cs")
@@ -29,6 +29,10 @@ try {
         } else {
             $options += '/r:System.Windows.Forms.dll','/r:System.Drawing.dll',"/main:PartTree.$name"
             $files += 'Bootstrap.cs','NasStore.cs','NasProbe.cs','NasSettings.cs','LegacyImport.cs','NasOutbox.cs','Resolution.cs'
+        }
+        if ($name -eq 'StoreChecks') { $files += 'CadMonitor.cs','SwFiles.cs' }
+        if ($name -eq 'SwChecks') {
+            $files += 'SolidWorks2024.cs','SwWorker.cs','SwFiles.cs','SwProtection.cs','SwFixture.cs'
         }
         if ($name -eq 'EngineeringChecks') {
             $options += '/r:System.IO.Compression.dll'

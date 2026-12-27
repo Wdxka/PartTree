@@ -13,6 +13,13 @@ using Microsoft.Web.WebView2.Core;
 namespace PartTree {
     sealed class Desktop : Form {
         Store store;
+        readonly CadMonitor cadMonitor=new CadMonitor();
+        SwProtection protection;
+        readonly SwWorker swWorker=new SwWorker();
+        readonly System.Windows.Forms.Timer swTimer=new System.Windows.Forms.Timer { Interval=15000 };
+        ToolStripItem stopSw;
+        bool swChecking;
+        long swTestClock;
         GitVault gitVault;
         NasStore nas;
         NasOutbox outbox;
@@ -59,6 +66,67 @@ namespace PartTree {
             outbox=new NasOutbox(home,account.UserId,store);
             ++nasGeneration;
             feedback=new FeedbackStore(home,account.UserId);
+            OpenProtection();
+        }
+        void OpenProtection() {
+            Func<ISwSession> connect=()=>new SolidWorks2024();
+            if(Program.Testing) {
+                string sample=Path.Combine(Program.Home,@"fixture\零件\上壳.SLDPRT");
+                var mock=new SwFixture(sample);
+                mock.onSave=()=>{File.WriteAllText(sample,"modified part");mock.doc.dirty=false;};
+                protection=new SwProtection(store,home,swWorker,mock.Connect,()=>swTestClock,()=>true);
+            } else protection=new SwProtection(store,home,swWorker,connect,SwWorker.Milliseconds,SwWorker.Idle);
+        }
+        void SwChanged(bool notify=false) {
+            bool enabled=protection!=null&&protection.Armed;
+            if(stopSw!=null)stopSw.Enabled=enabled;
+            swTimer.Enabled=enabled&&!Program.Testing&&!exiting;
+            if(!notify||protection==null||exiting||IsDisposed||!IsHandleCreated||account.UserId<=0)return;
+            var state=protection.State();
+            if(web!=null&&web.CoreWebView2!=null)
+                web.CoreWebView2.PostWebMessageAsJson(Store.Json().Serialize(new {swState=state}));
+            if(state.warn && tray!=null)tray.ShowBalloonTip(5000,"SW 自动保存已停止",state.status,ToolTipIcon.Warning);
+        }
+        async void OnSwTimer(object sender,EventArgs e) {
+            var owner=protection;
+            if(owner==null||!owner.Armed||working||swChecking||exiting||posting||inflight>0||authenticating||account.UserId<=0)return;
+            swChecking=true;
+            try {
+                bool update=await owner.Tick();
+                if(update&&owner==protection)SwChanged(true);
+            } catch(Exception ex) {
+                owner.Stop("自动保存已停止。"+ex.Message,true);swTimer.Stop();
+            } finally {swChecking=false;}
+        }
+        async Task<object> SwCommand(string cmd,Dictionary<string,object> msg) {
+            var service=protection;
+            if(service==null)throw new IOException("请重新登录。");
+            if(cmd=="swState")return service.State();
+            if(cmd=="swStop") {
+                service.Stop("已停止自动保存。");SwChanged();return service.State();
+            }
+            if(cmd=="swBackups") {
+                string folder=service.BackupDirectory;
+                if(!Directory.Exists(folder))throw new IOException("本账号还没有自动保存前的副本。");
+                if(!Program.Testing)Process.Start("explorer.exe", "\""+folder+"\"");
+                return true;
+            }
+            if(working||swChecking||swWorker.Busy||posting)throw new IOException("还有一项操作未完成，请稍后再试。");
+            string ticket=Str(msg,"ticket");
+            int minutes=Number(msg,"minutes",0);
+            swChecking=true;
+            try {
+                if(Program.Testing&&cmd=="swAdvance") {
+                    swTestClock+=5*60000;
+                    if(await service.Tick())SwChanged(true);
+                    return service.State();
+                }
+                if(cmd=="swRead")return await service.Refresh();
+                if(Str(msg,"confirmed")!="yes")throw new IOException("请确认保存范围。");
+                if(cmd=="swRecover")return await service.Configure(ticket,minutes);
+                if(cmd=="swArm")return await service.Arm(ticket,minutes,Str(msg,"assembly")=="yes");
+                throw new IOException("未知的 SW 请求。");
+            } finally {swChecking=false;SwChanged();}
         }
         public Desktop() {
             Text = "PartTree "+FeedbackStore.Version+"  ·  机械版本管理    |    Git + NAS 测试版";
@@ -74,9 +142,11 @@ namespace PartTree {
             if (!Program.Testing && (Width >= screen.Width || Height >= screen.Height)) WindowState=FormWindowState.Maximized;
             var label = new Label { Text="PartTree     正在载入本地项目…", Dock=DockStyle.Fill, ForeColor=Color.FromArgb(40,63,92), TextAlign=ContentAlignment.MiddleCenter, Font=new Font("Microsoft YaHei UI",12) };
             Controls.Add(label);
+            swTimer.Tick += OnSwTimer;
             Shown += async delegate { await Init(); };
             FormClosing += OnClose;
             FormClosed += delegate {
+                cadMonitor.Dispose();swWorker.Stop();swTimer.Dispose();
                 poll.Dispose(); watchdog.Dispose();
                 if (wait != null) wait.Unregister(null);
                 if (wake != null) wake.Dispose();
@@ -90,6 +160,7 @@ namespace PartTree {
         }
         void ExitNow() {
             if(loginAttempt!=null) { exitAfterLogin=true; loginAttempt.Cancel();return; }
+            if(swWorker.Writing){Restore();MessageBox.Show(this,"SW 写入尚未返回，请先检查 SW。","PartTree");return;}
             if (inflight > 0) { Restore(); MessageBox.Show(this,"正在保存或读取文件。请完成后再退出。","PartTree"); return; }
             exiting=true; Close();
         }
@@ -99,12 +170,16 @@ namespace PartTree {
             if (minimize && tray != null) {
                 e.Cancel=true; Hide();
                 if (!trayTip) { trayTip=true; tray.ShowBalloonTip(2500,"PartTree 仍在运行","双击托盘图标恢复窗口，右键可完全退出。",ToolTipIcon.Info); }
-            } else if(inflight>0) { e.Cancel=true; MessageBox.Show(this,"正在读取或写入文件，请稍后再关闭。","PartTree"); }
+            } else if(inflight>0||swWorker.Writing) { e.Cancel=true; MessageBox.Show(this,"正在读取或写入文件，请稍后再关闭。","PartTree"); }
         }
         bool trayTip;
         void StartTray() {
             var menu = new ContextMenuStrip();
             menu.Items.Add("打开 PartTree",null,delegate { Restore(); });
+            stopSw=menu.Items.Add("停止 SW 自动保存",null,delegate {
+                if(protection!=null){protection.Stop("已从托盘停止自动保存。");SwChanged(true);}
+            });
+            stopSw.Enabled=false;
             menu.Items.Add("完全退出",null,delegate { ExitNow(); });
             tray = new NotifyIcon { Icon = Icon, ContextMenuStrip=menu, Text="PartTree "+FeedbackStore.Version+" · NAS 测试版", Visible=true };
             tray.DoubleClick += delegate { Restore(); };
@@ -151,11 +226,11 @@ namespace PartTree {
                         Fail(new Exception("界面进程已结束，请重启 PartTree。 (" + e.ProcessFailedKind + ", exit=" + e.ExitCode + ")"));
                 };
                 if (!Program.Testing) StartTray();
-                poll.Tick += delegate { if(!working && !exiting) c.PostWebMessageAsJson("{\"tick\":true}"); };
+                poll.Tick += delegate { if(!working && !exiting && !swChecking && !swWorker.Writing) c.PostWebMessageAsJson("{\"tick\":true}"); };
                 var html = Program.Text("index.html")
                     .Replace("__APP_VERSION__",FeedbackStore.Version)
                     .Replace("/*styles*/",Program.Text("ui.css"))
-                    .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("nas.js")+"\n"+Program.Text("engineering.js"))
+                    .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("nas.js")+"\n"+Program.Text("engineering.js")+"\n"+Program.Text("solidworks.js"))
                     .Replace("/*testing*/",Program.Testing ? Program.Text("checks.js") : "")
                     .Replace("__TASKS__",Convert.ToBase64String(Program.Resource("Tasks.html")))
                     .Replace("__DEMO__",Convert.ToBase64String(Program.Resource("Demo.html")));
@@ -172,6 +247,7 @@ namespace PartTree {
             }
         }
         async Task<object> Disk(Func<object> action) {
+            if(swChecking||swWorker.Writing)throw new IOException("正在核对 SW 操作，请稍后重试。");
             if (working) throw new IOException("另一项文件操作尚未结束，请稍后重试。");
             working=true;
             try { return await Task.Run(action); }
@@ -219,10 +295,12 @@ namespace PartTree {
             });
         }
         async Task<object> Authenticate(string cmd,string login,bool browser) {
-            if(authenticating||working||posting||inflight>1)
+            if(authenticating||working||posting||inflight>1||swWorker.Writing)
                 throw new IOException("正在处理其他操作，请稍后重试。");
             if(cmd!="signOut"&&store!=null&&account.UserId>0)
                 throw new IOException("切换账号前请先退出当前账号。");
+            cadMonitor.Dispose();
+            if(protection!=null){protection.Stop("");protection=null;SwChanged();}
             authenticating=true;
             if(cmd!="signOut")loginAttempt=new LoginAttempt(LoginProgress);
             poll.Stop();
@@ -283,13 +361,18 @@ namespace PartTree {
             }
             if ((authenticating||account.UserId<1||store==null||feedback==null) &&
                 !(Program.Testing&&(cmd=="screen"||cmd=="finish")))throw new IOException("请先登录 GitHub。");
+            if(cmd.StartsWith("sw",StringComparison.Ordinal))return await SwCommand(cmd,msg);
             if (cmd=="init") return await Disk(()=>new { state=gitVault.Load(), user=account.Login, home=root, test=Program.Testing,
                 gitVersion=gitVault.Version, legacy=legacy!=null&&File.Exists(Path.Combine(legacy,"projects.json")), nas=nas.Root, nasGeneration=nasGeneration,
                 offline=account.Offline, feedbackRepo=FeedbackStore.Repo, appVersion=FeedbackStore.Version, modules=ModuleStore.List(Program.Home) });
             if(cmd=="modules") return await Disk(()=>ModuleStore.List(Program.Home));
             if(cmd=="moduleContent") return await Disk(()=>ModuleStore.Read(Program.Home,Str(msg,"module")));
             if(cmd=="openModules") { if(!Program.Testing)Process.Start("explorer.exe", "\""+ModuleStore.Directory(Program.Home)+"\""); return true; }
-            if(cmd.StartsWith("feedback",StringComparison.Ordinal))return await Feedback(cmd,msg);
+            if(cmd.StartsWith("feedback",StringComparison.Ordinal)){
+                if(swChecking||swWorker.Writing)throw new IOException("请等待当前 SW 操作完成。");
+                try {return await Feedback(cmd,msg);}
+                finally {if(account.UserId<=0 && protection!=null){cadMonitor.Dispose();protection.Stop("");protection=null;SwChanged();}}
+            }
             if(cmd=="githubInfo") return await Disk(()=>GitHubLink.Info(home,project));
             if(cmd=="githubSet") {
                 var remote=GitHubLink.Normalize(Str(msg,"remote"));
@@ -386,12 +469,20 @@ namespace PartTree {
                 store=new Store(root);
                 gitVault=new GitVault(root,store){GitHubUser=account.Login};
                 outbox=new NasOutbox(home,account.UserId,store);
+                OpenProtection();
                 return old;
             });
             if (cmd=="license") return Program.Text("LICENSE.txt") + "\n\n" + Program.Text("NOTICE.txt");
             if (cmd=="save") {
                 var value=Str(msg,"value");
-                return await Disk(()=>gitVault.Save(value));
+                SwScope scope=null;
+                var result=await Disk(()=>{
+                    scope=SwScope.Read(value);
+                    return gitVault.Save(value);
+                });
+                if(protection!=null&&protection.ContextChanged(scope))SwChanged(true);
+                cadMonitor.CheckScope(scope);
+                return result;
             }
             if(cmd=="codeRule")return await Task.Run(()=>GitVault.MatchCode(Str(msg,"pattern"),Str(msg,"value")));
             if (cmd=="prefs") {
@@ -412,10 +503,14 @@ namespace PartTree {
                     if(other)File.WriteAllText(Path.Combine(path,"独立件.SLDPRT"),"other part");
                 } else path=Pick(true);
                 if (path==null) return null;
+                if(swChecking||swWorker.Writing)throw new IOException("请等待当前 SW 操作完成。");
                 var full = store.LocalFolder(path);
                 return new { token=store.Register(full), path=full, name=Path.GetFileName(full) };
             }
-            if (cmd=="capture") return await Disk(() => store.Capture(token,key));
+            if (cmd=="capture") {
+                bool background=Str(msg,"background")=="yes";
+                return await Disk(()=>background?cadMonitor.Poll(store,token,key):store.Capture(token,key));
+            }
             if (cmd=="files") return await Disk(() => gitVault.Files(project,version,key));
             if (cmd=="delivery") {
                 var dest=Program.Testing?Path.Combine(Program.Home,"deliveries"):Pick(false,true);
@@ -492,7 +587,6 @@ namespace PartTree {
                     File.WriteAllText(Path.Combine(dir,@"零件\上壳.SLDPRT"),"revised while drafting");
                     return true;
                 }
-                if (cmd=="mutate") { File.WriteAllText(Path.Combine(Program.Home,@"fixture\零件\上壳.SLDPRT"),"modified part"); return true; }
                 if (cmd=="diverge") {
                     var dir=store.Folder(token);
                     if(!dir.StartsWith(Path.Combine(Program.Home,"copies")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)) throw new IOException();
