@@ -70,6 +70,7 @@
   await action('engineering');
   test($('dialog').textContent.includes('工程门禁提示')&&$('dialog').textContent.includes('本节点文件'),'工程摘要弹窗可查看门禁信息');
   closeModal();
+  await action('shortcuts');test($('dialog').textContent.includes('工程师快捷操作')&&$('dialog').textContent.includes('提交当前工作版本'),'快捷键面板显示工程师常用流程');closeModal();
   await action('toggleBookmark');test(proj().bookmarks.includes(selected)&&$('page').textContent.includes('关键节点'),'版本可标记为关键节点');await action('bookmarks');test(document.querySelectorAll('.commit').length>0&&Array.from(document.querySelectorAll('.commit')).every(x=>x.textContent.includes('关键节点'))&&$('page').textContent.includes('显示全部'),'关键节点筛选只显示已标记版本');await action('bookmarks');
   await action('file');await until(()=>$('fileRows')?.querySelector('td'));test(codeFiles.length===7,'文件清单');
   $('fileTypeFilter').value='assembly';$('fileTypeFilter').dispatchEvent(new Event('change'));test($('fileRows').textContent.includes('终端总装.SLDASM')&&!$('fileRows').textContent.includes('上壳.SLDPRT'),'按零件、装配体和工程图筛选文件');$('fileTypeFilter').value='';$('fileTypeFilter').dispatchEvent(new Event('change'));

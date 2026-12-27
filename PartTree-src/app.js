@@ -160,6 +160,9 @@ function engineeringModal(){
  const warnings=s.warnings.length?s.warnings.map(x=>tag(x,'amber','clock')).join(' '):tag('当前没有明显门禁提醒','good','ok');
  modal('工程摘要',`<div class="engineering-summary"><div class="metric"><small>主线</small><b>${esc(s.main.head)}</b><span>${esc(s.release?.name||'尚未发布正式版')}</span></div><div class="metric"><small>当前工作</small><b>${esc(work().name)}</b><span>${esc(s.head?.id||'')}</span></div><div class="metric"><small>本节点文件</small><b>${s.files.length}</b><span>${esc(counts)}</span></div><div class="metric"><small>待处理</small><b>${s.pending+s.autoCount}</b><span>${s.pending?'待审核 ':''}${s.autoCount?'自动版本':''||'已清理'}</span></div></div><div class="divider"></div><h3>工程门禁提示</h3><div class="row wrap">${warnings}</div><p class="hint">这里根据版本关系和 SolidWorks 文件类型给出提醒。它不会替代设计师对装配关系、尺寸、公差和工程图的实际核对。</p>`,btn('engineeringReview','打开审核','check')+btn('engineeringFiles','查看当前文件','file')+btn('cancel','完成','','primary'));
 }
+function shortcutModal(){
+ modal('工程师快捷操作','<div class="shortcut-list"><div><kbd>Ctrl</kbd> + <kbd>K</kbd><span>打开本窗口</span></div><div><kbd>F5</kbd><span>检查当前工作目录</span></div><div><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd><span>回到版本历史并刷新</span></div><div><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd><span>提交当前工作版本</span></div><div><kbd>Esc</kbd><span>关闭当前窗口</span></div></div><p class="hint">快捷键只在已登录工作区生效。提交和刷新仍会经过同样的版本、锁定和审核检查。</p>',btn('cancel','完成','','primary'));
+}
 function chromeUI(){
  const p=proj();
  $('switcher').innerHTML=`<button data-act="switch">${icon('box')}<div class="grow"><b class="ell">${esc(p.name)}</b><small>${p.demo?'示例项目':'本地项目'}</small></div>${icon('down')}</button>`;
@@ -479,7 +482,7 @@ function settings(){
  ${field('主题色','<input type="color" id="accent">')}${field('示意背景','<input type="color" id="background">')}
  ${field('字号','<select id="font"><option>12</option><option>13</option><option>14</option><option>16</option></select>')}
  ${field('间距','<select id="density"><option value="compact">紧凑</option><option value="standard">标准</option><option value="relaxed">宽松</option></select>')}
- </div><small>本机存档　${esc(env.home)}</small>`,btn('openData','存档目录','file','link small')+btn('license','组件许可','','link small')+'<div class="grow"></div>'+confirmButtons('prefs','保存设置'));
+ </div><small>本机存档　${esc(env.home)}</small><p class="hint">快捷操作　Ctrl+K 打开快捷键，F5 检查变更，Ctrl+Shift+R 返回历史并刷新，Ctrl+Shift+V 提交当前版本。</p>`,btn('openData','存档目录','file','link small')+btn('shortcuts','快捷键','','link small')+btn('license','组件许可','','link small')+'<div class="grow"></div>'+confirmButtons('prefs','保存设置'));
  $('work').onchange=()=>$('workpath').textContent=p.demo?'当前为示例项目。导入本机项目后可定时检查文件。':branch($('work').value).path;
  $('work').onchange();setSkinFields(s)
 }
@@ -500,6 +503,7 @@ async function action(a,id){
  switch(a){
  case 'cancel':closeModal();break;
  case 'settings':settings();break;
+ case 'shortcuts':shortcutModal();break;
  case 'engineering':engineeringModal();break;
  case 'engineeringReview':closeModal();page='check';render();break;
  case 'engineeringFiles':closeModal();page='file';render();break;
@@ -622,7 +626,14 @@ async function action(a,id){
  }
 }
 document.addEventListener('click',e=>{const b=e.target.closest('button[data-act]');if(b&&!b.disabled)run(()=>action(b.dataset.act,b.dataset.id))});
-document.addEventListener('keydown',e=>{if(e.key==='F5'&&!$('dialog').open&&db&&!document.body.classList.contains('locked')){e.preventDefault();run(()=>action('refresh'))}});
+document.addEventListener('keydown',e=>{
+ if(!db||document.body.classList.contains('locked'))return;
+ const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();
+ if(mod&&key==='k'){e.preventDefault();run(()=>action('shortcuts'));return}
+ if(mod&&e.shiftKey&&key==='r'){e.preventDefault();run(async()=>{page='tree';resetView();render();await action('refresh')});return}
+ if(mod&&e.shiftKey&&key==='v'&&!$('dialog').open&&page==='tree'){e.preventDefault();run(()=>action('commit'));return}
+ if(e.key==='F5'&&!$('dialog').open){e.preventDefault();run(()=>action('refresh'))}
+});
 async function enterWorkspace(){
  env=await rpc('init');nasView.generation=env.nasGeneration||0;saved=env.state;
  db=saved?JSON.parse(saved):{schema:1,tray:true,interval:30,skin:presets[0],current:'sample',projects:[sample()]};
