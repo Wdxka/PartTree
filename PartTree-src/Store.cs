@@ -146,8 +146,9 @@ namespace PartTree {
             if(String.IsNullOrEmpty(key)) return new List<Entry>();
             return Json().Deserialize<List<Entry>>(Manifest(key));
         }
-        public object Capture(string token,string previous) {
+        public object Capture(string token,string previous,string expected=null) {
             var key = Snapshot(token);
+            if(expected!=null&&expected!=key)throw new IOException("接收副本与共享版本不一致。请核对文件后重新取出。");
             var files = Files(key);
             var old = Files(previous).ToDictionary(e => e.p, e => e.h);
             var changes = new List<object>();

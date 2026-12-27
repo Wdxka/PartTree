@@ -29,7 +29,7 @@ const size=n=>n<1024?n+' B':n>=1048576?(n/1048576).toFixed(2)+' MB':Math.max(1,M
 const colors=['#367bec','#119784','#9762d4','#d8872e','#d1577a','#347eaa'];
 const presets=['#225cba','#0f776c','#f2a654'].map((accent,i)=>({format:'PartTree.Skin.1',accent,background:['#e5edf7','#d7ebe5','#202935'][i],mode:['light','light','dark'][i],font:[14,14,13][i],density:['standard','relaxed','compact'][i]}));
 let db, env, page='tree',selected='',filter='',focusFile='',query='',bookmarkOnly=false,err='',lastTime='',seq=0,pending=new Map(),busy=false,toastTimer,versionOfView=0,codeFiles=[],watching=false;
-const rpc=(cmd,data={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});window.chrome.webview.postMessage({id,cmd,...data})});
+const rpc=(cmd,data={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});window.chrome.webview.postMessage({...data,cmd,id})});
 window.chrome.webview.addEventListener('message',e=>{
  const {id,error,result,tick}=e.data;
  if(tick){
@@ -368,6 +368,7 @@ function details(){
  ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+btn('nasShare','共享此版本到 NAS','nas','small link')}
  ${fact('来源版本',c.parents.join(' + ')||'初始快照')}${fact('文件总量',c.count+' 个　·　'+size(c.bytes))}
  ${c.engineering?`<div class="engineering-detail"><b>工程变更</b><div class="row wrap">${tag(engineeringLabel(engineeringTypes,c.engineering.type),'','check')}${tag('影响 '+engineeringLabel(engineeringImpacts,c.engineering.impact),c.engineering.impact==='high'?'amber':'gray')}${tag(engineeringLabel(engineeringChecks,c.engineering.verification),c.engineering.verification==='verified'?'good':'amber')}</div>${c.engineering.reason?'<small>变更原因　'+esc(c.engineering.reason)+'</small>':''}${c.engineering.scope?'<small>影响范围　'+esc(c.engineering.scope)+'</small>':''}${c.engineering.evidence?'<small>验证方法　'+esc(c.engineering.evidence)+'</small>':''}</div>`:''}
+ ${c.received?'<div class="engineering-detail"><b>NAS 接收来源</b><small>'+esc(c.received.project+' · '+c.received.branch+' · '+c.received.version)+'</small><small>共享署名　'+esc(c.received.author)+'</small><small>来源 Git　'+esc(c.received.oid.slice(0,12))+'</small></div>':''}
  ${c.resolved?'<div class="engineering-detail"><b>人工整理 · '+esc(c.resolved.main)+' + '+esc(c.resolved.version)+'</b>'+Object.entries(c.resolved.choices).map(([file,v])=>'<small>'+esc(file+' · '+resolutionLabels[v])+'</small>').join('')+'</div>':''}
  ${c.sharedChecks?.length?'<div class="engineering-detail"><b>共用件处理记录</b>'+c.sharedChecks.map(x=>'<small>'+esc(x.file+' · '+impactLabels[x.mode]+' · '+x.names.join('、'))+'</small>').join('')+'</div>':''}
  ${!p.demo&&b.path?fact('工作目录',b.path)+btn('folder','打开目录','file','link small',b.id):''}
@@ -682,6 +683,7 @@ async function action(a,id){
  case 'toggleBookmark':{p.bookmarks??=[];if(p.bookmarks.includes(c.id))p.bookmarks=p.bookmarks.filter(x=>x!==c.id);else p.bookmarks.push(c.id);await persist();render();toast(p.bookmarks.includes(c.id)?'已标记为关键节点':'已取消关键节点');break}
  case 'focus':bookmarkOnly=false;focusFile=codeFiles[id].p;filter=query='';page='tree';render();break;
  case 'clearFile':bookmarkOnly=false;focusFile=filter=query='';render();break;
+ case 'showExisting':closeModal();resetView();selected=id;render();break;
  case 'show':resetView();selected=id;render();$('list')?.querySelector('.sel')?.scrollIntoView({block:'nearest'});break;
  case 'copy':{
   const v=await wait('正在校验并取出文件…',()=>rpc('copy',refOf(c)));

@@ -1,3 +1,4 @@
+let incoming=null;
 const emptyQueue=()=>({items:[],rules:[]});
 const nasView={queue:emptyQueue(),queueError:'',sending:'',checking:false,loading:false,last:'',error:'',rows:[],rejected:0,query:'',draft:null,generation:0,request:0};
 const nasName=()=>{const p=String(env.nas||'').replace(/[\\/]+$/,'');const a=p.split(/[\\/]/);return a.at(-1)||'NAS 共享'};
@@ -14,8 +15,8 @@ function queueStatus(){
  $('queueLine').innerHTML=`<span class="grow ell" title="${esc(info)}">${esc(info)}</span>`+
   (proj().demo?'':btn('nasAuto',!rule?'开启小版本自动共享':onThisNas(rule)?'自动共享已开启':'自动共享已暂停','settings','small'))+
   btn('nasPending','查看队列','right','small');
- for(const el of document.querySelectorAll('[data-act=nasAddress],[data-act=nasAuto],[data-act=nasShare],[data-act=nasCheck],[data-act=nasTake]'))
-  el.disabled=!!n.sending||n.checking||(n.loading&&['nasShare','nasCheck','nasTake'].includes(el.dataset.act))||(!!n.error&&el.dataset.act==='nasTake');
+ for(const el of document.querySelectorAll('[data-act=nasAddress],[data-act=nasAuto],[data-act=nasShare],[data-act=nasCheck],[data-act=nasTake],[data-act=nasBranch]'))
+  el.disabled=!!n.sending||n.checking||(n.loading&&['nasShare','nasCheck','nasTake','nasBranch'].includes(el.dataset.act))||(!!n.error&&['nasTake','nasBranch'].includes(el.dataset.act));
 }
 async function queueCall(cmd,data={}){
  const n=nasView,generation=n.generation;
@@ -85,7 +86,7 @@ function nasList(){
  $('nasRows').innerHTML=rows.length?`<table class="table"><thead><tr><th>项目与版本</th><th>分支 / 提交人</th><th>提交时间</th><th>文件</th><th>操作</th></tr></thead><tbody>
  ${rows.map(({id,record:r})=>`<tr><td><div class="row wrap">${tag(r.version)}<b>${esc(r.project)}</b></div><div>${esc(r.title)}</div><small class="mono">${esc(r.oid.slice(0,12))}</small></td>
  <td>${esc(r.branch)}<small>${esc(r.author)}</small></td><td>${esc(new Date(r.time).toLocaleString('zh-CN',{hour12:false}))}</td>
- <td>${r.count} 件<small>${size(r.bytes)}</small></td><td>${btn('nasTake','取出副本','copy','small',id)}</td></tr>`).join('')}</tbody></table>`:
+ <td>${r.count} 件<small>${size(r.bytes)}</small></td><td><div class="row wrap">${btn('nasTake','取出副本','copy','small',id)}${proj().demo?'':btn('nasBranch','接为分支','tree','small',id)}</div></td></tr>`).join('')}</tbody></table>`:
  empty(n.error?'暂时无法读取共享列表':q?'未找到匹配的版本':n.loading?'正在读取版本记录…':n.rejected?'没有通过校验的版本记录，请检查共享库。':'目录已连接，尚未共享版本。请从本地项目的版本详情中选择要共享的版本。');
  $('nasRows').scrollTop=scroll;
  nasStatus()
@@ -195,10 +196,51 @@ async function nasAction(a,id){
   if(!transfer){toast(ref.version+' 已加入待传队列，联网后将自动重试。');return}
   if(await transfer)toast('版本 '+ref.version+' 已共享到 NAS。');return
  }
+ if(a==='nasBranch')return incomingDialog(id);
+ if(a==='nasReceive')return receiveBranch();
  if(a==='nasTake'){
   const row=nasView.rows.find(x=>x.id===id);
   if(!row)throw Error('请先刷新版本列表。');
   const path=await wait('正在从 NAS 取出并校验副本…',()=>rpc('nasTake',{sharedId:id,generation:nasView.generation}));
   if(path)modal('已取出 '+row.record.version,'<div class="note">'+esc(path)+'</div><p class="hint">文件已按共享清单校验。请先核对装配体和工程图的外部引用。</p>',btn('cancel','完成','','primary'))
  }
+}
+
+function incomingDialog(id){
+ const p=proj(),r=nasView.rows.find(x=>x.id===id)?.record;
+ if(!r||p.demo)throw Error('请先打开本机项目并刷新共享列表。');
+ const basis=r.baseKey&&p.commits.slice().reverse().find(c=>c.b==='main'&&c.key===r.baseKey);
+ const existing=p.commits.find(c=>c.key===r.key);
+ const info=`<div class="note"><b>${esc(r.project)} · ${esc(r.branch)} · ${esc(r.version)}</b><p>${esc(r.title)}</p>
+ <small>共享记录署名　${esc(r.author)} · Git ${esc(r.oid.slice(0,12))} · ${r.count} 个文件</small></div>`;
+ incoming=null;
+ if(!basis||existing){
+  const reason=existing?'本机已有相同内容的版本 '+existing.id+'，无需重复接入。':!r.baseKey?'此记录缺少工作分支基准。可取出副本单独核对。':'本机项目没有内容一致的主线基准。请切换项目，或取出副本单独核对。';
+  modal('接为工作分支',info+'<p>'+esc(reason)+'</p>',btn('cancel','返回')+(existing?btn('showExisting','查看本机版本','tree','primary',existing.id):btn('nasTake','取出副本','copy','primary',id)));
+  return
+ }
+ incoming={sharedId:id,project:p.id,basis:basis.id,generation:nasView.generation,key:r.key};
+ const name=(r.author+' · '+r.branch+' '+r.version).slice(0,36);
+ modal('接为工作分支',info+`<p>当前项目　<b>${esc(p.name)}</b><br>清单匹配主线　<b>${esc(basis.id)}</b> · 当前主线 ${esc(branch('main').head)}</p>
+ ${basis.id!==branch('main').head?'<p class="caution">来源基准早于当前主线，合入前需要人工核对差异。</p>':''}
+ ${field('本机分支名称',`<input type="text" id="incomingName" maxlength="36" value="${esc(name)}">`)}
+ <p class="hint">在新目录取出并校验文件，记录接收人和原共享来源。共享记录署名由发送端提供。请先确认来源可信及装配引用，接入后单独申请审核。</p>`,confirmButtons('nasReceive','选择位置并接入'))
+}
+async function receiveBranch(){
+ const p=proj(),draft=incoming,name=required('incomingName');
+ if(!draft||draft.generation!==nasView.generation||p.id!==draft.project)throw Error('项目或地址已变化，请重新选择。');
+ if(p.branches.some(b=>b.name.toLowerCase()===name.toLowerCase()))throw Error('分支名称已存在。');
+ const result=await wait('正在核对本机基准、取出并校验新分支…',()=>rpc('nasAdopt',draft));
+ if(!result)return;
+ const {record:r,snapshot,path,token}=result;
+ if(r.baseKey!==byId(draft.basis).key||r.key!==snapshot.key||!snapshot.changes.length)throw Error('清单与来源不一致，已停止创建分支。');
+ const id=uid();
+ p.branches.push({id,name,path,token,head:draft.basis,base:draft.basis});
+ p.work=id;
+ const received={author:r.author,project:r.project,version:r.version,branch:r.branch,oid:r.oid,record:draft.sharedId};
+ const node=addCommit({...snapshot,received},('接收 '+r.version+' · '+r.title).slice(0,240),false,false);
+ try{await persist()}catch(e){throw Error('接收记录保存失败，取出的副本位于 '+path+'。'+e.message)}
+ incoming=null;closeModal();resetView();render();
+ modal('接收分支已就绪',`<p>${esc(name)} · ${esc(node.id)}　${node.changes.length} 个文件变更</p><div class="note">${esc(path)}</div>
+ <p class="hint">已切换到新工作分支，主线保持原样。请核对文件和 SolidWorks 引用。</p>`,btn('cancel','完成')+btn('folder','打开目录','file','',id)+btn('meetingOpen','对比主线','meeting','primary',node.id))
 }

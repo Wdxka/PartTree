@@ -25,6 +25,7 @@ namespace PartTree {
             public string projectId,project,branch,version,title,time,author,oid,key;
             public int count;
             public long bytes;
+            public string baseKey;
         }
         const int MaxManifest=32*1024*1024,MaxRecord=32768;
         static readonly Regex Hex=new Regex(@"\A[0-9a-f]{64}\z");
@@ -110,6 +111,7 @@ namespace PartTree {
         static void Validate(Record r) {
             if(r==null)throw new InvalidDataException("NAS 记录为空。");
             RequireHash(r.key);
+            if(r.baseKey!=null)RequireHash(r.baseKey);
             GitRunner.Oid(r.oid);
             if(!Regex.IsMatch(r.projectId??"",@"\A[a-zA-Z0-9_-]{1,80}\z")||!Regex.IsMatch(r.version??"",@"\A[SR][0-9]{1,12}\z")
                 ||r.count<1||r.count>100000||r.bytes<1||r.bytes>(1L<<41))throw new InvalidDataException("无效的 NAS 记录。");
@@ -179,10 +181,19 @@ namespace PartTree {
             if(manifest.Length>MaxManifest)throw new InvalidDataException("此版本的清单过大。");
             var r=new Record {projectId=project,project=p.name,version=c.id,oid=state.git[p.id][c.id],branch=p.branches.Single(x=>x.id==c.b).name,
                 title=c.title,key=key,author=c.user,time=c.time,count=files.Count,bytes=files.Sum(e=>e.size)};
+            var basis=p.commits.FirstOrDefault(x=>x.b=="main"&&x.id==c.@base);
+            if(c.b!="main"&&basis!=null&&basis.key!=c.key)r.baseKey=basis.key;
             Validate(r);
-            var data=Program.Utf.GetBytes(Store.Json().Serialize(r));
-            var id=Program.Hash(data);
             Connect();Make(area);Make(records);Make(manifests);Make(objects);
+            var json=Store.Json();
+            var data=Program.Utf.GetBytes(json.Serialize(r));
+            // Old descriptors had no basis. A repeat publish must retain the
+            // original ID rather than add a second entry for the same version.
+            var legacy=json.Deserialize<Dictionary<string,object>>(Program.Utf.GetString(data));
+            legacy.Remove("baseKey");
+            var oldData=Program.Utf.GetBytes(json.Serialize(legacy));
+            if(r.baseKey==null||File.Exists(Path.Combine(records,Program.Hash(oldData)+".json")))data=oldData;
+            var id=Program.Hash(data);
             foreach(var f in files.GroupBy(x=>x.h).Select(g=>g.First())) {
                 var source=store.ObjectPath(f.h);
                 var folder=Path.Combine(objects,f.h.Substring(0,2));
@@ -193,6 +204,10 @@ namespace PartTree {
             WriteOnce(records,id,".json",data.Length,()=>new MemoryStream(data,false));
             GetRecord(id);
             return id;
+        }
+        public Record Describe(string id) {
+            Connect();Guard(area,true);
+            return GetRecord(id);
         }
         public string Take(Store store,string id,string target) {
             Connect();Guard(area,true);Guard(objects,true);

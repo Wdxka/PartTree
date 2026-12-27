@@ -15,7 +15,7 @@ namespace PartTree {
         public class Commit {
             public string id {get;set;} public string key {get;set;} public string title {get;set;}
             public string b {get;set;} public string user {get;set;} public string time {get;set;}
-            public string[] parents {get;set;} public bool auto {get;set;}
+            public string[] parents {get;set;} public bool auto {get;set;} public string @base {get;set;}
         }
         public class Branch { public string id {get;set;} public string head {get;set;} public string name {get;set;} }
         public class Code { public string p {get;set;} public string id {get;set;} public string code {get;set;} }

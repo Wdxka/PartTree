@@ -324,14 +324,32 @@ namespace PartTree {
                     return await Task.Run(()=>outbox.Reconcile());
                 } finally {queueBusy=false;}
             }
-            if(cmd=="nasTake") {
+            if(cmd=="nasAdopt"||cmd=="nasTake") {
                 CheckNasGeneration(msg); var active=nas; var generation=nasGeneration;
                 var dest=Program.Testing?Path.Combine(Program.Home,"downloads"):Pick(false);
                 if(dest==null)return null;
                 if(Program.Testing)Directory.CreateDirectory(dest);
                 var sharedId=Str(msg,"sharedId");
                 if(generation!=nasGeneration)throw new IOException("NAS 地址已变更，请重新操作。");
-                return await Network(()=>active.Take(store,sharedId,dest));
+                if(cmd=="nasTake")return await Network(()=>active.Take(store,sharedId,dest));
+                var basis=Str(msg,"basis");
+                var state=Store.Json().Deserialize<GitVault.State>(store.Load());
+                var p=state.projects.Single(x=>x.id==project&&!x.demo);
+                var node=p.commits.Single(x=>x.id==basis&&x.b=="main");
+                var localStore=store;
+                var record=(NasStore.Record)await Network(()=>active.Describe(sharedId));
+                if(record.baseKey!=node.key||record.key!=key||record.key==node.key)
+                    throw new IOException("共享版本与所选主线基准不一致。请单独取出后人工核对。");
+                CheckNasGeneration(msg);
+                await Disk(()=>gitVault.Files(project,basis,node.key));
+                CheckNasGeneration(msg);
+                var path=(string)await Network(()=>active.Take(localStore,sharedId,dest));
+                CheckNasGeneration(msg);
+                return await Disk(()=>{
+                    var handle=localStore.Register(path);
+                    var snapshot=localStore.Capture(handle,node.key,record.key);
+                    return new { path,token=handle,snapshot,record };
+                });
             }
             if (cmd=="gitLog") return await Disk(()=>gitVault.ReadLog(project));
             if (cmd=="compare") return await Disk(()=>gitVault.Compare(project,version));
@@ -374,7 +392,7 @@ namespace PartTree {
                 string path;
                 if (Program.Testing) {
                     var other=Str(msg,"fixture")=="peer";
-                    path = Path.Combine(Program.Home,other?"关联测试项目":"fixture");
+                    path = Path.Combine(Program.Home,other?"关联测试项目":Str(msg,"fixture")=="receiver"?"接收方项目":"fixture");
                     Directory.CreateDirectory(Path.Combine(path,"零件"));
                     File.WriteAllText(Path.Combine(path,"测试.SLDASM"),"test assembly");
                     File.WriteAllText(Path.Combine(path,@"零件\上壳.SLDPRT"),"test part");
