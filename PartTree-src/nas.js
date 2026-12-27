@@ -125,7 +125,7 @@ function nasPage(){
 }
 async function nasAction(a,id){
  if(!env.nas&&(a==='refresh'||a==='nasShare'))a='nasAddress';
- if(a==='refresh')return serviceNas(false);
+ if(a==='refresh'){await serviceNas(false);await syncCollabRead();return;}
  if(a==='nasPending')return pendingDialog();
  if(a==='nasRecheck'){await queueCall('nasQueue');return pendingDialog()}
  if(a==='nasRetry'){const item=nasView.queue.items.find(i=>i.id===id);closeModal();if(await uploadItem(item))toast(item.version+' 已共享到 NAS。');return}
