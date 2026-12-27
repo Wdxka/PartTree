@@ -108,6 +108,34 @@
   test(proj().tasks.tasks.at(-1).title==='紧固件检查','任务页面新建任务与父窗口持久化');
   const taskButton=t=>Array.from(taskDoc().querySelectorAll('button')).find(b=>b.textContent===t);
   const setMember=name=>{const el=taskDoc().getElementById('member');el.value=name;el.dispatchEvent(new Event('change'))};
+  const dialogBtn=t=>Array.from(taskDoc().querySelectorAll('dialog[open] button')).find(b=>!b.disabled&&b.textContent===t);
+  const taskReady=t=>until(()=>!saving&&dialogBtn(t));
+  const latestTask=()=>proj().tasks.tasks.at(-1);
+  await taskReady('认领任务');dialogBtn('认领任务').click();await taskReady('提交交付');
+  const submitDelivery=async(note,expected)=>{
+   dialogBtn('提交交付').click();const doc=taskDoc();
+   doc.querySelector('[name=note]').value=note;doc.querySelector('[name=evidence]').value='measure';doc.querySelector('[name=reference]').value='S08';
+   doc.querySelector('form').requestSubmit();
+   await until(()=>!saving&&latestTask().stage==='review'&&!doc.querySelector('dialog[aria-busy]')&&doc.querySelector('dialog').innerText.includes(expected))
+  };
+  await submitDelivery('试装实测间隙 0.5 mm','尺寸测量');
+  test(latestTask().deliveryEvidence==='measure'&&latestTask().deliveryReference==='S08'&&dialogBtn('查看交付版本 S08'),'认领、交付与中文验证凭证关联到版本');
+  const reviewDelivery=async()=>{
+   taskDoc().querySelector('dialog').close();setMember('项目负责人');
+   Array.from(taskDoc().querySelectorAll('.card')).find(x=>x.innerText.includes('紧固件检查')).click();
+   await taskReady('驳回交付')
+  };
+  await reviewDelivery();dialogBtn('驳回交付').click();
+  const revision=taskDoc().querySelector('[name=note]');revision.value='  ';revision.form.requestSubmit();
+  test(latestTask().stage==='review'&&taskDoc().querySelector('dialog').innerText.includes('请填写驳回理由'),'交付驳回要求填写有效理由');
+  revision.value='请补测第二组孔位';revision.form.requestSubmit();
+  await until(()=>!saving&&latestTask().stage==='active'&&taskDoc().querySelector('dialog').innerText.includes('请补测第二组孔位'));
+  taskDoc().querySelector('dialog').close();setMember('设计师 A');
+  Array.from(taskDoc().querySelectorAll('.card')).find(x=>x.innerText.includes('紧固件检查')).click();
+  await taskReady('提交交付');await submitDelivery('第二组孔位已复核','尺寸测量');
+  await reviewDelivery();dialogBtn('通过审核').click();
+  await until(()=>!saving&&latestTask().stage==='done'&&!taskDoc().querySelector('dialog[aria-busy]'));
+  test(latestTask().history.some(x=>x.detail==='请补测第二组孔位')&&latestTask().reason==='','驳回再交付后保留整改历史并通过验收');
   const source=()=>proj().tasks.tasks.find(t=>t.id==='T-003');
   const xp=source().rewardXp;
   for(const result of ['declined','accepted']){
@@ -165,12 +193,25 @@
   test(work().path.includes('copies')&&work().head==='S02','新分支建立独立工作副本');
   await action('switchWork');test($('dialog').textContent.includes('个人设计')&&$('dialog').textContent.includes('个本地版本')&&$('dialog').textContent.includes('基于当前主线')&&!$('dialog').textContent.includes('已同步'),'切换分支时区分本地记录和主线基准');await action('activateWork','a');
   test(work().name==='个人设计'&&work().path.endsWith('fixture'),'工作分支切换');
-  await action('check');await action('approve',first);
+  await action('tasks');await until(()=>taskDoc()?.getElementById('member')?.options?.length);
+  test(taskDoc().getElementById('member').value===env.user&&taskDoc().getElementById('member').disabled,'实际项目任务身份取自登录账号');
+  const assignOwner=async name=>{
+   await action('settings');$('owner').value=name;$('owner').oninput();$('ownerChange').checked=true;await action('prefs')
+  };
+  await action('check');await assignOwner('test-supervisor');
+  denied=false;try{await action('approve',first)}catch(e){denied=e.message.includes('仅项目负责人')}
+  test(denied&&!document.querySelector('[data-act=release]')&&!document.querySelector('[data-act=approve]'),'设计成员只能送审，无法合入或发布');
+  const forged=structuredClone(db),fp=forged.projects.find(x=>x.id===db.current);
+  Object.assign(fp.reviews[0],{status:'已驳回',reason:'测试',taskId:'T-900',decidedBy:env.user,decidedAt:now()});
+  test(await deniedRpc('save',{value:JSON.stringify(forged)})&&branch('main').head==='R01','本机原生层拒绝越权驳回');
+  await assignOwner(env.user);
+  test(proj().ownerHistory.length===2&&proj().ownerHistory[0].actor===env.user,'负责人交接记录保留实际操作人');
+  await action('approve',first);
   test($('dialog').textContent.includes('送审修改')&&$('dialog').textContent.includes('上壳.SLDPRT')&&!!$('dialog').querySelector('[data-act=approveOK]'),'审核以 Git 共同版本核对送审改动');
   await action('diffFilter','送审');test(document.querySelector('[data-act=diffFilter][data-id=\"送审\"]').classList.contains('chosen')&&Array.from(document.querySelectorAll('.diff-row')).every(x=>!x.hidden),'审核差异支持按主线、双方和送审侧筛选');
   await action('diffFilter','all');
   await action('approveOK');
-  test(branch('main').head==='R02'&&!proj().releases.length,'合入与发布分开');
+  test(branch('main').head==='R02'&&!proj().releases.length&&byId('R02').user===env.user&&proj().reviews[0].decidedBy===env.user,'合入保留实际审批账号，发布单独进行');
   const deliveryPart=proj().codes.find(x=>cadKind(x.p)==='part');
   deliveryPart.code='MECH-0042';await persist();await action('release');$('title').value='V1.0';let releaseBlocked=false;try{await action('releaseOK')}catch(e){releaseBlocked=e.message.includes('发布检查')}
   test(releaseBlocked&&$('dialog').open,'发布前强制完成工程检查清单');
@@ -248,8 +289,8 @@
   await action('nasAuto');await action('nasAutoOn');await queueCall('nasQueue');
   test(autoRule()?.root===env.nas&&!nasView.queue.items.length,'开启自动共享不追溯过去的小版本');
   await action('show','R01');await action('copy');test($('dialog').textContent.includes('已取出'),'历史版本取出');closeModal();
-  await action('settings');test($('owner')&&$('owner').value==='项目负责人'&&$('codePattern'),'设置页显示项目负责人和编码规则');$('owner').value='设计师 A';$('codePattern').value='^MECH-[0-9]{4}$';await action('preset','2');await action('prefs');
-  test(document.documentElement.classList.contains('dark')&&proj().owner==='设计师 A'&&proj().codePattern==='^MECH-[0-9]{4}$','皮肤切换、项目负责人和编码规则保存');
+  await action('settings');test($('owner')&&$('owner').value===env.user&&$('codePattern'),'设置页显示项目负责人和编码规则');$('codePattern').value='^MECH-[0-9]{4}$';await action('preset','2');await action('prefs');
+  test(document.documentElement.classList.contains('dark')&&proj().owner===env.user&&proj().codePattern==='^MECH-[0-9]{4}$','皮肤切换、项目负责人和编码规则保存');
   await screen('dark');
   await action('show','R01');await action('new');$('title').value='并行方案';await action('newOK');closeModal();
   await rpc('diverge',{token:work().token});await scan(true);

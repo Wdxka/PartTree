@@ -119,7 +119,11 @@ const stages = {
   review: { label: "待审核", color: "#7954a1" },
   done: { label: "已完成", color: "#157759" }
 };
-const members = ["设计师 A", "设计师 B", "项目负责人"];
+const identity = window.parent.taskIdentity?.() || {demo:true};
+const members = identity.demo ? ["设计师 A", "设计师 B", "项目负责人"] : [identity.login];
+const isLead = () => identity.demo ? member === "项目负责人" : identity.canReview;
+const methods = {assembly:"装配试装",measure:"尺寸测量",drawing:"工程图核对",material:"材料与表面确认",other:"其他"};
+const versionNames = new Map((window.parent.taskVersions?.() || []).map(c=>[c.id,c.title]));
 const day = 86400000;
 const byId = id => document.getElementById(id);
 const dialog = byId("dialog");
@@ -279,7 +283,7 @@ function renderInbox() {
   const requests = data.swaps.filter(swap => swap.state === "pending" && swap.to === member);
   const reviews = data.tasks.filter(task => task.stage === "review" && canReview(task));
   const revisions = data.tasks.filter(task => task.stage === "active" && task.assignee === member && task.reason);
-  const lateTasks = member === "项目负责人" ? data.tasks.filter(overdue) : [];
+  const lateTasks = isLead() ? data.tasks.filter(overdue) : [];
   inbox.replaceChildren();
   inbox.hidden = requests.length + reviews.length + revisions.length + lateTasks.length === 0;
   if (inbox.hidden) return;
@@ -523,6 +527,7 @@ function showEditor(task, parentId = "") {
 }
 
 function canReview(task) {
+  if (!identity.demo) return isLead();
   if (member === task.assignee) return false;
   if (task.creator === task.assignee && task.assignee === "项目负责人") return true;
   return member === task.creator || member === "项目负责人";
@@ -561,12 +566,18 @@ function showTask(id) {
       el(row, "span", " · " + stageFor(child).label, "muted");
     }
   }
+  if (task.sourceRef && versionNames.has(task.sourceRef)) {
+    button(body, "查看关联版本 " + task.sourceRef, () => window.parent.openTaskVersion(task.sourceRef), "link");
+  }
   if (task.delivery) {
     const section = el(body, "div", null, "section");
     el(section, "h3", "交付说明");
     el(section, "p", task.delivery, "description");
-    if (task.deliveryEvidence) el(section, "p", "验证方式：" + task.deliveryEvidence, "muted");
-    if (task.deliveryReference) el(section, "p", "关联版本：" + task.deliveryReference, "muted");
+    if (task.deliveryEvidence) el(section, "p", "验证方式　" + (methods[task.deliveryEvidence] || task.deliveryEvidence), "muted");
+    if (task.deliveryReference) {
+      if (versionNames.has(task.deliveryReference)) button(section, "查看交付版本 " + task.deliveryReference, () => window.parent.openTaskVersion(task.deliveryReference), "link");
+      else el(section, "p", "关联记录　" + task.deliveryReference, "muted");
+    }
   }
   if (task.reason) el(body, "p", "驳回理由：" + task.reason, "reason");
   const swap = pendingSwap(id);
@@ -592,7 +603,10 @@ function showTask(id) {
     button(actions, "提交交付", () => showDeliveryForm(task), "primary");
     if (swapCandidates(task).length) button(actions, "申请交换", () => showSwapRequest(task));
   }
+  if (task.stage === "review" && !identity.demo && !canReview(task))
+    el(body, "p", "本机项目负责人为 " + identity.owner + "，当前仅可查看交付记录。", "muted");
   if (task.stage === "review" && canReview(task)) {
+    if (!identity.demo && task.assignee === member) el(body, "p", "本机负责人自行验收，将按实际登录账号记录。", "muted");
     button(actions, "通过审核", () => commit(() => {
       task.stage = "done";
       history(task, "通过审核");
@@ -610,7 +624,7 @@ function showTask(id) {
       history(task, "领取经验", task.rewardXp + " XP");
     }, "经验已领取。", () => showTask(id)), "primary");
   }
-  if (member === "项目负责人" && overdue(task) && !children.length) {
+  if (isLead() && overdue(task) && !children.length) {
     button(actions, "调整经验", () => showRewardEditor(task));
   }
   if (swap && swap.to === member) button(actions, "处理交换申请", () => showSwapDecision(swap), "primary");
@@ -621,7 +635,7 @@ function showTask(id) {
       history(findTask(swap.requestedId), "交换申请已撤回", swap.offeredId);
     }, "交换申请已撤回。", () => showTask(id)));
   }
-  if (related(task) || member === "项目负责人") button(actions, "编辑", () => showEditor(task));
+  if (related(task) || isLead()) button(actions, "编辑", () => showEditor(task));
   button(actions, "添加子任务", () => showEditor(null, task.id));
 }
 
@@ -655,12 +669,18 @@ function showDeliveryForm(task) {
   note.required = true;
   note.maxLength = 1000;
   const evidence = field(form, "验证方式", "evidence", "select", true);
-  for (const [value, label] of [["assembly", "装配试装"], ["measure", "尺寸测量"], ["drawing", "工程图核对"], ["material", "材料与表面确认"], ["other", "其他"]]) {
+  for (const [value, label] of Object.entries(methods)) {
     const option = el(evidence, "option", label);
     option.value = value;
   }
   const reference = field(form, "关联版本或记录", "reference", "text", true);
-  reference.placeholder = "例如 S08、测量记录或评审编号，可留空";
+  reference.placeholder = "选择已有版本，或输入测量记录、评审编号";
+  reference.setAttribute("list","knownVersions");
+  const choices=el(form,"datalist");choices.id="knownVersions";
+  for (const [id,title] of versionNames) option(choices,id,title);
+  reference.value=task.deliveryReference || task.sourceRef || "";
+  note.value=task.delivery || "";
+  if (methods[task.deliveryEvidence]) evidence.value=task.deliveryEvidence;
   const error = formError(el(form, "div", null, "wide"));
   const actions = el(form, "div", null, "wide actions");
   submitButton(actions, "提交交付");
@@ -807,6 +827,11 @@ async function initialize() {
   }
 
   const select = byId("member");
+  if (!identity.demo) {
+    document.querySelector('label[for="member"]').textContent = "本机账号";
+    select.disabled = true;
+    select.title = "使用已登录 GitHub 账号，任务仅在本机存档。";
+  }
   for (const value of members) option(select, value, value);
   select.addEventListener("change", () => {
     member = select.value;

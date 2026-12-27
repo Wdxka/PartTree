@@ -26,10 +26,19 @@ namespace PartTree {
             public string[] skipped {get;set;}
             public Code[] codes {get;set;}
         }
-        public class Review { public string @ref {get;set;} public string @base {get;set;} public string status {get;set;} }
+        public class Review {
+            public string id {get;set;} public string @ref {get;set;} public string @base {get;set;} public string status {get;set;}
+            public string reason {get;set;} public string decidedBy {get;set;} public string decidedAt {get;set;}
+            public string result {get;set;} public string taskId {get;set;}
+        }
+        public class Handoff {
+            public string previous {get;set;} public string owner {get;set;} public string actor {get;set;} public string time {get;set;}
+        }
         public class Project {
             public string name {get;set;}
             public string id {get;set;} public bool demo {get;set;}
+            public string owner {get;set;} public Handoff[] ownerHistory {get;set;}
+            public Code[] codes {get;set;}
             public Review[] reviews {get;set;}
             public Commit[] commits {get;set;} public Branch[] branches {get;set;} public Release[] releases {get;set;}
         }
@@ -151,7 +160,83 @@ namespace PartTree {
                 "\ntagger PartTree <parttree@local.invalid> "+GitRunner.Stamp(tag.time)+"\n\n"+tag.name.Replace('\0',' ')+"\n";
             return GitRunner.Oid(git.Run(dir,"mktag",text));
         }
+        static bool SameUser(string a,string b) { return String.Equals(a,b,StringComparison.OrdinalIgnoreCase); }
+        string LocalOwner(string name) {
+            if(String.IsNullOrEmpty(name)||name=="项目负责人"||name=="设计师 A"||name=="设计师 B")return GitHubUser;
+            if(!Regex.IsMatch(name,@"\A[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?\z")||name.Contains("--"))
+                throw new IOException("项目负责人必须填写有效的 GitHub 用户名。");
+            return name;
+        }
+        void CheckOperator(Project old,Project p) {
+            // Legacy import is lossless. Apply identity checks to new actions on
+            // an existing project, without rewriting earlier authors or tags.
+            if(String.IsNullOrEmpty(GitHubUser)||old==null)return;
+            var owner=LocalOwner(old.owner);
+            var next=LocalOwner(p.owner);
+            var oldEvents=old.ownerHistory??new Handoff[0];
+            var events=p.ownerHistory??new Handoff[0];
+            var handoff=!SameUser(owner,next);
+            if(Pack(oldEvents)!=Pack(events.Take(oldEvents.Length).ToArray())||events.Length!=oldEvents.Length+(handoff?1:0))
+                throw new IOException("项目负责人变更需要保留交接记录。");
+            if(handoff) {
+                var last=events.Last();
+                if(last.previous!=owner||last.owner!=next||last.actor!=GitHubUser||String.IsNullOrWhiteSpace(last.time))
+                    throw new IOException("项目负责人交接记录不完整。");
+            }
+            bool allowed=SameUser(owner,GitHubUser)&&!handoff;
+            const string denied="仅本机项目负责人可审核或发布。";
+            var additions=p.commits.Skip(old.commits.Length).ToArray();
+            foreach(var c in additions) {
+                if(c.user!=GitHubUser)throw new IOException("提交人必须是实际登录账号。");
+                if(c.b=="main"&&!allowed)throw new IOException(denied);
+            }
+            var reviews=p.reviews??new Review[0];
+            var prior=old.reviews??new Review[0];
+            if(prior.Length>reviews.Length)throw new IOException("审核记录不能移除。");
+            for(int i=0;i<reviews.Length;i++) {
+                var r=reviews[i];
+                if(i>=prior.Length){
+                    if(r.status!="待审核"||!p.commits.Any(c=>c.id==r.@ref&&c.b!="main"&&!c.auto))
+                        throw new IOException("请从工作分支的手动版本发起审核。");
+                    continue;
+                }
+                var prev=prior[i];
+                if(Pack(prev)==Pack(r))continue;
+                if(!allowed||r.decidedBy!=GitHubUser||String.IsNullOrWhiteSpace(r.decidedAt))throw new IOException(denied);
+                if(prev.id!=r.id||prev.@ref!=r.@ref||prev.@base!=r.@base||prev.status!="待审核")
+                    throw new IOException("已处理的审核记录不能改写。");
+                if(r.status=="已驳回"){
+                    if(String.IsNullOrWhiteSpace(r.reason)||String.IsNullOrWhiteSpace(r.taskId))throw new IOException("驳回需要理由和修改待办。");
+                } else if(r.status!="已合入"||!additions.Any(c=>c.b=="main"&&c.id==r.result&&c.parents.Length==2&&c.parents[1]==r.@ref))
+                    throw new IOException("审核结果与合入节点不一致。");
+            }
+            foreach(var c in additions.Where(x=>x.b=="main"))
+                if(!reviews.Any(r=>r.result==c.id&&r.status=="已合入"&&r.decidedBy==GitHubUser))
+                    throw new IOException("合入必须附有负责人的审核记录。");
+            foreach(var r in p.releases.Skip(old.releases.Length)) {
+                if(!allowed||r.publishedBy!=GitHubUser)throw new IOException(denied);
+                var skip=r.skipped??new string[0];
+                var files=store.Files(p.commits.Single(c=>c.id==r.@ref).key);
+                foreach(var key in new[]{"model","references","drawing","bom","owner"}){
+                    bool ok;
+                    if(r.checklist!=null&&r.checklist.TryGetValue(key,out ok)&&ok)continue;
+                    string ext=key=="references"?".SLDASM":key=="drawing"?".SLDDRW":null;
+                    if(ext==null||!skip.Contains(key)||files.Any(f=>f.p.EndsWith(ext,StringComparison.OrdinalIgnoreCase)))
+                        throw new IOException("正式发布检查尚未完成。");
+                }
+                var codes=(p.codes??new Code[0]).ToDictionary(x=>x.p,StringComparer.OrdinalIgnoreCase);
+                if(r.codes==null||r.codes.Length!=files.Count||r.codes.Select(x=>x.p).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=files.Count)
+                    throw new IOException("交付编码清单不完整。");
+                var expected=new HashSet<string>(files.Select(f=>f.p),StringComparer.OrdinalIgnoreCase);
+                foreach(var x in r.codes) {
+                    Code value;
+                    if(!expected.Contains(x.p)||!codes.TryGetValue(x.p,out value)||x.id!=value.id||x.code!=(value.code??""))
+                        throw new IOException("交付编码与项目不一致。");
+                }
+            }
+        }
         Change Prepare(Project old,Project p,Map ids) {
+            CheckOperator(old,p);
             string dir=DirectoryOf(p.id);
             var before=References(old,ids);
             if(old==null) {

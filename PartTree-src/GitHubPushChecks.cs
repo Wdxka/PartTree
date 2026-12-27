@@ -2,6 +2,7 @@
 // plus System.Web.Extensions.dll in a new directory, without Bootstrap.cs.
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Text;
 using System.Security.Cryptography;
 namespace PartTree {
@@ -59,7 +60,8 @@ namespace PartTree {
             Assert(git.Run(local,"show-ref")==git.Run(remote,"show-ref"),"main only");
             Console.WriteLine("PASS empty remote, initial main");
             p.branches=new[]{p.branches[0],new GitVault.Branch{id="dev",head="R01"}};
-            p.releases=new[]{new GitVault.Release{name="test",@ref="R01",time=date}};
+            p.releases=new[]{new GitVault.Release{name="test",@ref="R01",time=date,publishedBy="synthetic",
+                codes=new GitVault.Code[0],checklist=new Dictionary<string,bool>{{"model",true},{"drawing",true},{"references",true},{"owner",true},{"bom",true}}}};
             vault.Save(save());
             var refs=git.Run(local,"show-ref");
             vault.PushRemote("p",url);
