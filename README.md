@@ -44,6 +44,10 @@ Set-Location PartTree
 
 `outputs/qa-*/summary.json` 汇总原生测试、原型和桌面测试结果。发行版自测会在 `outputs/desktop-*` 生成截图和 `report.json`。测试使用合成文件、模拟 GitHub 账号及本地共享目录。推送测试的远端是独立的本机裸仓库。
 
+## 本地打包
+
+发行 EXE 构建完成后，可运行 `.\PartTree-src\Package-Release.ps1`。脚本只收录 EXE、公开说明、三套示例皮肤、WebView2 许可和校验清单，逐项回读后生成试用 ZIP。
+
 ## 数据边界
 
 - 版本管理读取已保存的 `.SLDPRT`、`.SLDASM` 和 `.SLDDRW`。打开模型、检查配合和外部引用、合并几何特征需要在 SolidWorks 中完成。本版没有 SolidWorks 加载项。

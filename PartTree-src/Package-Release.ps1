@@ -1,0 +1,66 @@
+# Package the existing release EXE and explicit public documents only.
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -LiteralPath $PSScriptRoot
+$identity = ([xml](Get-Content -LiteralPath (Join-Path $PSScriptRoot 'app.manifest') -Raw)).assembly.assemblyIdentity
+$version = ([version]$identity.version).ToString(3)
+$exe = "PartTree-NAS-$version.exe"
+$build = Get-Item -LiteralPath (Join-Path $root $exe)
+if ($build.VersionInfo.FileVersion -ne $identity.version) { throw 'Build the matching release EXE first.' }
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$name = "PartTree-NAS-$version-试用包"
+$target = Join-Path $root "$name.zip"
+if (Test-Path -LiteralPath $target) {
+    $target = Join-Path $root ($name + '-' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.zip')
+}
+$stage = New-Item -ItemType Directory -Path (Join-Path $root ('outputs\distribution-' + [guid]::NewGuid().ToString('N').Substring(0,8)))
+$files = [ordered]@{}
+foreach ($item in @($exe, 'PartTree-NAS-试用说明.md', 'PartTree-20轮工程优化记录.md', 'PartTree-模块扩展说明.md',
+        '皮肤方案/工程蓝.json', '皮肤方案/松石绿.json', '皮肤方案/石墨橙.json')) {
+    $files[$item] = Join-Path $root $item
+}
+foreach ($item in 'LICENSE.txt','NOTICE.txt') {
+    $files["WebView2/$item"] = Join-Path $PSScriptRoot "packages\webview2\$item"
+}
+$first = Join-Path $stage.FullName '开始使用.txt'
+@"
+PartTree $version  ·  Windows x64 测试版
+
+请先将整个 ZIP 解压到本机，退出旧版并备份工作目录和 %LOCALAPPDATA%\PartTree\LocalPreview\v2。
+运行 $exe，首次使用自己的 GitHub 账号登录。先在示例项目试用，再导入独立的本机工程副本。
+需要 .NET Framework 4.8、Microsoft Edge WebView2 Runtime、Git for Windows 及 Git Credential Manager。
+请只在有权限的共享目录中测试。自动共享默认关闭，开启前务必确认接收地址和读写权限。
+在 SolidWorks 2024 中完成模型重建与装配引用核对。反馈将公开发布，请勿提交敏感资料。
+双人协作、手动整理和交付流程见 PartTree-NAS-试用说明.md。
+
+项目主页 https://github.com/Wdxka/PartTree
+"@ | Set-Content -LiteralPath $first -Encoding utf8BOM
+$files['开始使用.txt'] = $first
+$sums = Join-Path $stage.FullName 'SHA256SUMS.txt'
+$lines = foreach ($entry in $files.GetEnumerator()) {
+    (Get-FileHash -LiteralPath $entry.Value -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $entry.Key
+}
+$lines | Set-Content -LiteralPath $sums -Encoding utf8
+$files['SHA256SUMS.txt'] = $sums
+$partial = Join-Path $stage.FullName 'release.partial'
+$zip = [IO.Compression.ZipFile]::Open($partial, [IO.Compression.ZipArchiveMode]::Create, [Text.Encoding]::UTF8)
+try {
+    foreach ($entry in $files.GetEnumerator()) {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$entry.Value,$entry.Key,[IO.Compression.CompressionLevel]::Optimal)
+    }
+} finally { $zip.Dispose() }
+$check = [IO.Compression.ZipFile]::OpenRead($partial)
+try {
+    if ($check.Entries.Count -ne $files.Count) { throw 'Wrong number of files in the package.' }
+    foreach ($entry in $files.GetEnumerator()) {
+        $stream = $check.GetEntry($entry.Key).Open()
+        try {
+            $hash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
+            if ($hash -ne (Get-FileHash -LiteralPath $entry.Value -Algorithm SHA256).Hash) { throw "Invalid file $($entry.Key)" }
+        } finally { $stream.Dispose() }
+    }
+} finally { $check.Dispose() }
+[IO.File]::Move($partial,$target)
+Get-FileHash -LiteralPath $build.FullName,$target -Algorithm SHA256 | Select-Object Path,Hash
