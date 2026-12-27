@@ -128,6 +128,8 @@
   test(work().name==='个人设计'&&work().path.endsWith('fixture'),'工作分支切换');
   await action('check');await action('approve',first);
   test($('dialog').textContent.includes('送审修改')&&$('dialog').textContent.includes('上壳.SLDPRT')&&!!$('dialog').querySelector('[data-act=approveOK]'),'审核以 Git 共同版本核对送审改动');
+  await action('diffFilter','送审');test(document.querySelector('[data-act=diffFilter][data-id=\"送审\"]').classList.contains('chosen')&&Array.from(document.querySelectorAll('.diff-row')).every(x=>!x.hidden),'审核差异支持按主线、双方和送审侧筛选');
+  await action('diffFilter','all');
   await action('approveOK');
   test(branch('main').head==='R02'&&!proj().releases.length,'合入与发布分开');
   await action('release');$('title').value='V1.0';let releaseBlocked=false;try{await action('releaseOK')}catch(e){releaseBlocked=e.message.includes('发布检查')}

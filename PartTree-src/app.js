@@ -561,10 +561,11 @@ async function action(a,id){
   if(!p.demo){
    const d=await wait('Git 正在查找共同版本并比对文件…',()=>rpc('compare',refOf(ref)));
    const blocked=r.base!==d.main||d.mainOnly>0||d.conflicts>0;
-   const rows=d.rows.map(x=>`<div class="fileline">${fileIcon(x.path)}<span class="grow" style="overflow-wrap:anywhere">${esc(x.path)}</span>${tag(x.kind,['双方改动','仅主线'].includes(x.kind)?'amber':'gray')}</div>`).join('');
+   const rows=d.rows.map(x=>`<div class="fileline diff-row" data-kind="${esc(x.kind)}">${fileIcon(x.path)}<span class="grow" style="overflow-wrap:anywhere">${esc(x.path)}</span>${tag(x.kind,['双方改动','仅主线'].includes(x.kind)?'amber':'gray')}</div>`).join('');
    modal('审核合入主线',`<h3>${esc(ref.title)}</h3><div class="note">共同版本 ${esc(d.ancestor)}　·　主线 ${esc(d.main)}　·　送审 ${esc(d.version)}</div>
     <div class="row wrap">${tag(d.rows.length+' 个文件有差异')}${tag(d.conflicts+' 个双方改动',d.conflicts?'amber':'good')}${tag(d.mainOnly+' 个仅主线改动',d.mainOnly?'amber':'good')}</div>
-    <div style="max-height:26vh;overflow:auto">${rows||empty('两个版本的文件内容相同')}</div>
+    <div class="row diff-filters">${btn('diffFilter','全部','','small chosen','all')}${btn('diffFilter','双方改动','','small','双方改动')}${btn('diffFilter','仅主线','','small','仅主线')}${btn('diffFilter','送审侧','','small','送审')}</div>
+    <div style="max-height:26vh;overflow:auto" id="diffRows">${rows||empty('两个版本的文件内容相同')}</div>
     <p class="${blocked?'error':'hint'}">${blocked?'主线已变化或有待核对的修改，已停止合入。请从最新主线另开分支，手工整理后重新送审。':'合入后主线采用送审节点的全部文件，保留两个父版本。请在 SolidWorks 中核对装配关系。'}</p>`,
     blocked?btn('cancel','返回'):confirmButtons('approveOK','确认合入'));break
   }
@@ -572,6 +573,10 @@ async function action(a,id){
  }
  case 'approveOK':await decide(true);break;
  case 'rejectOK':await decide(false);break;
+ case 'diffFilter':{
+  const value=id||'all';document.querySelectorAll('.diff-row').forEach(row=>{const kind=row.dataset.kind;row.hidden=value!=='all'&&(value==='送审'?['送审新增','送审修改','送审移除'].indexOf(kind)<0:kind!==value)});
+  document.querySelectorAll('.diff-filters button').forEach(b=>b.classList.toggle('chosen',b.dataset.id===value));break;
+ }
  case 'release':modal('发布正式版',field('发布名称','<input type="text" id="title" maxlength="64" placeholder="例如：V1.0 打样版">')+'<p class="hint">将当前主线 '+esc(m.head)+' 标为本地正式版，后续修改不会改变此标记指向的文件。发布前请逐项确认工程检查清单。</p><div class="release-checklist">'+releaseChecks.map(x=>`<label><input type="checkbox" id="releaseCheck-${x[0]}"> <span>${esc(x[1])}</span></label>`).join('')+'</div>',confirmButtons('releaseOK','确认发布'));break;
  case 'releaseOK':{
   const name=required();if(p.releases.some(r=>r.name===name))throw Error('发布名称已经存在。');
