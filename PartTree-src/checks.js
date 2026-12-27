@@ -183,8 +183,8 @@
   test(!nasView.error&&nasView.rows.length===1&&!document.querySelector('[data-act=nasTake]').disabled,'共享目录恢复后刷新并允许取用');
   await action('nasTake',nasView.rows[0].id);test($('dialog').textContent.includes('已取出 R02')&&current().id==='R02','共享副本取出与原工作分支隔离');closeModal();
   await action('show','R01');await action('copy');test($('dialog').textContent.includes('已取出'),'历史版本取出');closeModal();
-  await action('settings');await action('preset','2');await action('prefs');
-  test(document.documentElement.classList.contains('dark'),'皮肤切换');
+  await action('settings');test($('owner')&&$('owner').value==='项目负责人','设置页显示项目负责人');$('owner').value='设计师 A';await action('preset','2');await action('prefs');
+  test(document.documentElement.classList.contains('dark')&&proj().owner==='设计师 A','皮肤切换和项目负责人保存');
   await screen('dark');
   await action('show','R01');await action('new');$('title').value='并行方案';await action('newOK');closeModal();
   await rpc('diverge',{token:work().token});await action('commit');$('title').value='另一种开孔方案';await action('sendCommit');
