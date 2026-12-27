@@ -27,7 +27,7 @@ const fmt=t=>new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour
 const size=n=>n>1048576?(n/1048576).toFixed(2)+' MB':Math.max(1,Math.round(n/1024))+' KB';
 const colors=['#367bec','#119784','#9762d4','#d8872e','#d1577a','#347eaa'];
 const presets=['#225cba','#0f776c','#f2a654'].map((accent,i)=>({format:'PartTree.Skin.1',accent,background:['#e5edf7','#d7ebe5','#202935'][i],mode:['light','light','dark'][i],font:[14,14,13][i],density:['standard','relaxed','compact'][i]}));
-let db, env, page='tree',selected='',filter='',focusFile='',query='',err='',lastTime='',seq=0,pending=new Map(),busy=false,toastTimer,versionOfView=0,codeFiles=[],watching=false;
+let db, env, page='tree',selected='',filter='',focusFile='',query='',bookmarkOnly=false,err='',lastTime='',seq=0,pending=new Map(),busy=false,toastTimer,versionOfView=0,codeFiles=[],watching=false;
 const rpc=(cmd,data={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});window.chrome.webview.postMessage({id,cmd,...data})});
 window.chrome.webview.addEventListener('message',e=>{
  const {id,error,result,tick}=e.data;
@@ -136,7 +136,7 @@ function skin(s){
  for(const [k,v] of Object.entries({blue:hex,on:lum(hex)>146?'#10243b':'white',fs:s.font+'px',panel:s.background,rh:({compact:63,standard:76,relaxed:86}[s.density])+'px'}))r.style.setProperty('--'+k,v);
 }
 async function preferences(){skin(db.skin);await rpc('prefs',{tray:db.tray?'yes':'no',interval:db.interval})}
-function resetView(){page='tree';filter=focusFile=query='';selected=work().head;lastTime=err=''}
+function resetView(){page='tree';filter=focusFile=query='';bookmarkOnly=false;selected=work().head;lastTime=err=''}
 const sections={tree:'版本历史',file:'项目文件',check:'审核与发布',tasks:'任务大厅',nas:'NAS 共享',modules:'扩展模块',demo:'操作演练'};
 function engineeringSummary(p){
  const main=branch('main'),pending=p.reviews.filter(r=>r.status==='待审核').length;
@@ -226,7 +226,7 @@ function historyPage(){
  `<div class="split"><div class="pane timeline"><div class="toolbar">
  <select id="branchFilter" aria-label="筛选分支"><option value="">全部分支</option>${p.branches.map(b=>'<option value="'+esc(b.id)+'" '+(b.id===filter?'selected':'')+'>'+esc(b.name)+'</option>').join('')}</select>
  <div class="find">${icon('search')}<input id="query" type="search" placeholder="搜索版本、说明或文件" value="${esc(query)}"></div>
- <div class="stretch"></div>${focusFile?btn('clearFile','项目视角','close','small'):btn('file','按文件查看','box','small')}</div>
+ <div class="stretch"></div>${btn('bookmarks',bookmarkOnly?'显示全部':'关键节点','tag','small')}${focusFile?btn('clearFile','项目视角','close','small'):btn('file','按文件查看','box','small')}</div>
  ${focusFile?'<div class="note ell" title="'+esc(focusFile)+'">文件历史　'+esc(focusFile)+'</div>':''}
  <div class="headings"><div>分支图</div><div>版本与变更</div><div>提交人 / 时间</div></div>
  <div id="list" class="scroll"></div></div><div class="pane detail" id="detail"></div></div>`;
@@ -239,7 +239,7 @@ function historyPage(){
 }
 function graph(){
  const p=proj(), map=new Map(p.branches.map((b,i)=>[b.id,i]));
- let rows=p.commits.slice().reverse().filter(c=>(!filter||c.b===filter||branch(filter)?.head===c.id)&&(!focusFile||c.changes.some(x=>x.p===focusFile))&&(!query||[c.id,c.title,c.user,branch(c.b).name,...c.changes.map(x=>x.p)].join(' ').toLowerCase().includes(query.trim().toLowerCase())));
+ let rows=p.commits.slice().reverse().filter(c=>(!filter||c.b===filter||branch(filter)?.head===c.id)&&(!bookmarkOnly||p.bookmarks?.includes(c.id))&&(!focusFile||c.changes.some(x=>x.p===focusFile))&&(!query||[c.id,c.title,c.user,branch(c.b).name,...c.changes.map(x=>x.p)].join(' ').toLowerCase().includes(query.trim().toLowerCase())));
  const active=[...new Set(rows.map(c=>c.b))].sort((a,b)=>map.get(a)-map.get(b));
  const width=Math.min(innerWidth<1060?88:140,Math.max(74,50+active.length*16));
  $('list').parentElement.style.setProperty('--graph',width+'px');
@@ -265,7 +265,7 @@ function graph(){
  const html=rows.map((c,i)=>{
   const release=p.releases.find(r=>r.ref===c.id),approval=p.reviews.find(r=>r.ref===c.id&&r.status==='待审核');
   return `<button class="commit ${c.id===selected?'sel':''}" data-act="node" data-id="${esc(c.id)}"><span></span><div class="grow"><span class="ctitle ell" title="${esc(c.title)}">${esc(c.title)}</span>
-  <div class="tags"><span class="mono">${esc(c.id)}</span><span class="tag" style="--tag:${color(c.b)}">${icon(c.parents.length>1?'merge':'tree')}<span class="ell">${esc(branch(c.b).name)}</span></span>${c.engineering?tag(engineeringLabel(engineeringTypes,c.engineering.type),'gray'):''}${release?tag('正式版','good','tag'):approval?tag('待审核','amber'):c.auto?tag('自动','gray'):''}</div></div>
+  <div class="tags"><span class="mono">${esc(c.id)}</span><span class="tag" style="--tag:${color(c.b)}">${icon(c.parents.length>1?'merge':'tree')}<span class="ell">${esc(branch(c.b).name)}</span></span>${p.bookmarks?.includes(c.id)?tag('关键节点','good','tag'):''}${c.engineering?tag(engineeringLabel(engineeringTypes,c.engineering.type),'gray'):''}${release?tag('正式版','good','tag'):approval?tag('待审核','amber'):c.auto?tag('自动','gray'):''}</div></div>
   <div class="by grow"><div class="ell" title="${esc(c.user)}">${esc(c.user)}</div><small>${fmt(c.time)}</small></div></button>`;
  }).join('');
  const old=$('list').scrollTop;
@@ -310,7 +310,7 @@ const engineeringLabel=(list,key)=>list.find(x=>x[0]===key)?.[1]||key||'未填�
 const releaseChecks=[['model','模型已重建，特征树和材料无错误'],['references','装配体外部引用已核对'],['drawing','工程图、标题栏和版本标记已核对'],['bom','BOM、材料和制造要求已核对'],['owner','项目负责人已确认发布范围']];
 function details(){
  const c=current(),p=proj(),b=branch(c.b),r=p.reviews.find(r=>r.ref===c.id),pub=p.releases.find(r=>r.ref===c.id);
- const foot=(p.demo?btn('demo','操作演练','demo'):btn('copy','取出副本','copy'))+
+ const foot=(p.demo?btn('demo','操作演练','demo'):btn('copy','取出副本','copy'))+btn('toggleBookmark',p.bookmarks?.includes(c.id)?'取消关键节点':'标为关键节点','tag','small')+
  (c.b==='main'?btn('check','审核与发布','tag','primary'):r?.status==='待审核'?btn('check','查看审核','check','primary'):!r&&!c.auto?btn('apply','申请合并','merge','primary'):btn('file','版本文件','file','primary'));
  $('detail').innerHTML=`<div class="dhead row between"><h3>版本详情</h3><span class="mono muted">${esc(c.id)}</span></div><div class="scroll padded">
  <div class="row wrap">${tag(b.name,'','tree')}${r?tag(r.status,r.status==='已合入'?'good':'amber'):''}${pub?tag(pub.name,'good','tag'):''}</div>
@@ -550,6 +550,8 @@ async function action(a,id){
  case 'commit':await beginCommit();break;
  case 'sendCommit':case 'onlyCommit':await commitOK(a==='sendCommit');break;
  case 'node':selected=id;graph();break;
+ case 'bookmarks':bookmarkOnly=!bookmarkOnly;graph();{const button=document.querySelector('[data-act=bookmarks]');if(button)button.innerHTML=icon('tag')+(bookmarkOnly?'显示全部':'关键节点')}break;
+ case 'toggleBookmark':{p.bookmarks??=[];if(p.bookmarks.includes(c.id))p.bookmarks=p.bookmarks.filter(x=>x!==c.id);else p.bookmarks.push(c.id);await persist();render();toast(p.bookmarks.includes(c.id)?'已标记为关键节点':'已取消关键节点');break}
  case 'focus':focusFile=codeFiles[id].p;filter=query='';page='tree';render();break;
  case 'clearFile':focusFile=filter=query='';render();break;
  case 'show':resetView();selected=id;render();$('list')?.querySelector('.sel')?.scrollIntoView({block:'nearest'});break;
