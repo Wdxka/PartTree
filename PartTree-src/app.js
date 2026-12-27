@@ -58,8 +58,12 @@ const confirmButtons=(a,t)=>btn('cancel','取消')+btn(a,t,'','primary');
 const proj=()=>db.projects.find(p=>p.id===db.current), byId=id=>proj().commits.find(c=>c.id===id), branch=id=>proj().branches.find(b=>b.id===id), work=()=>branch(proj().work), current=()=>byId(selected)||byId(work().head);
 const who=()=>proj().demo?'设计师 A':env.user;
 const ownerOf=p=>p.owner||'项目负责人';
+function codeRule(p,value){
+ if(!value||!p.codePattern)return true;
+ try{return new RegExp(p.codePattern).test(value)}catch(e){throw Error('项目编码正则无效，请在设置中修正。')}
+}
 function sample(){
- const p={id:'sample',demo:true,name:'手持终端',work:'a',auto:false,owner:'项目负责人',codes:[],commits:[],reviews:[],releases:[],
+ const p={id:'sample',demo:true,name:'手持终端',work:'a',auto:false,owner:'项目负责人',codePattern:'^PT-[0-9]{2}-[0-9]{3}$',codes:[],commits:[],reviews:[],releases:[],
  branches:[{id:'main',name:'主线',head:'R13'},{id:'a',name:'上壳优化',head:'S08',base:'R13'},{id:'b',name:'支架减重',head:'S07',base:'R12'},{id:'c',name:'接口调整',head:'S04',base:'R12'}]};
  const files=['终端总装.SLDASM','上壳.SLDPRT','下壳.SLDPRT','控制板支架.SLDPRT','上壳.SLDDRW','密封圈.SLDPRT','支架.SLDDRW'];
  p.files=files.map((f,i)=>({p:f,size:612003+i*250632,h:'sample'+i}));
@@ -409,7 +413,7 @@ async function importOK(){
  closeModal();
  await wait('正在校验文件并建立初始快照…',async()=>{
   const data=await rpc('capture',{token:a.token,key:''});
-  const p={id:uid(),name,auto,demo:false,owner:'项目负责人',work:'a',codes:[],branches:[{id:'main',name:'主线',head:'R01'},{...a,name:'个人设计',id:'a',head:'R01',base:'R01'}],commits:[{...data,id:'R01',title:'导入初始装配与零件',user:env.user,time:now(),b:'main',parents:[]}],reviews:[],releases:[]};
+  const p={id:uid(),name,auto,demo:false,owner:'项目负责人',codePattern:'',work:'a',codes:[],branches:[{id:'main',name:'主线',head:'R01'},{...a,name:'个人设计',id:'a',head:'R01',base:'R01'}],commits:[{...data,id:'R01',title:'导入初始装配与零件',user:env.user,time:now(),b:'main',parents:[]}],reviews:[],releases:[]};
   codeChanges(p,data.changes);db.projects.push(p);await activate(p.id);toast('已保存初始版本，收录 '+data.count+' 个文件。')
  })
 }
@@ -476,6 +480,7 @@ function settings(){
  modal('本机设置',selectWork()+`<div class="note" id="workpath"></div>
  <div class="row between"><label class="row"><input type="checkbox" id="auto" ${p.auto?'checked':''} ${p.demo?'disabled':''}>自动检查当前工作目录</label><label class="row"><input style="width:84px" type="number" id="interval" min="5" max="3600" value="${db.interval}"> 秒</label></div>
  ${field('项目负责人','<select id="owner"><option>项目负责人</option><option>设计师 A</option><option>设计师 B</option></select>')}
+ ${field('自定义编码正则','<input type="text" id="codePattern" maxlength="160" spellcheck="false" placeholder="留空表示不限制，例如 ^PT-[0-9]{2}-[0-9]{3}$">')}
  <label class="row"><input id="tray" type="checkbox" ${db.tray?'checked':''}>关闭窗口时最小化到托盘</label>
  <div class="row between"><h3>外观</h3>${btn('skinIn','导入 JSON','','link small')}${btn('skinOut','导出 JSON','','link small')}</div>
  <div class="row">${['工程蓝','松石绿','石墨橙'].map((x,i)=>btn('preset',x,'','small grow',i)).join('')}</div>
@@ -486,7 +491,7 @@ function settings(){
  ${field('间距','<select id="density"><option value="compact">紧凑</option><option value="standard">标准</option><option value="relaxed">宽松</option></select>')}
  </div><small>本机存档　${esc(env.home)}</small><p class="hint">快捷操作　Ctrl+K 打开快捷键，F5 检查变更，Ctrl+Shift+R 返回历史并刷新，Ctrl+Shift+V 提交当前版本。</p>`,btn('openData','存档目录','file','link small')+btn('shortcuts','快捷键','','link small')+btn('license','组件许可','','link small')+'<div class="grow"></div>'+confirmButtons('prefs','保存设置'));
  $('work').onchange=()=>$('workpath').textContent=p.demo?'当前为示例项目。导入本机项目后可定时检查文件。':branch($('work').value).path;
- $('work').onchange();$('owner').value=ownerOf(p);setSkinFields(s)
+ $('work').onchange();$('owner').value=ownerOf(p);$('codePattern').value=p.codePattern||'';setSkinFields(s)
 }
 function setSkinFields(s){
  if(s.format!=='PartTree.Skin.1'||!['system','light','dark'].includes(s.mode)||![12,13,14,16].includes(+s.font)||!['compact','standard','relaxed'].includes(s.density)||![s.background,s.accent].every(x=>/^#[0-9a-f]{6}$/i.test(x)))throw Error('不支持的皮肤文件，请检查格式。');
@@ -543,7 +548,8 @@ async function action(a,id){
  case 'prefs':{
   if(!$('interval').checkValidity()||!$('interval').value)throw Error('间隔需为 5 至 3600 秒的整数。');
   const changed=p.work!==$('work').value;p.work=$('work').value;p.auto=$('auto').checked;
-  db.interval=+$('interval').value;db.tray=$('tray').checked;p.owner=$('owner').value;db.skin=formSkin();await persist();await preferences();closeModal();if(changed)resetView();render();toast('设置已保存');break
+  const pattern=$('codePattern').value.trim();if(pattern){try{new RegExp(pattern)}catch(e){throw Error('自定义编码正则无效。')}}
+  db.interval=+$('interval').value;db.tray=$('tray').checked;p.owner=$('owner').value;p.codePattern=pattern;db.skin=formSkin();await persist();await preferences();closeModal();if(changed)resetView();render();toast('设置已保存');break
  }
  case 'openData':await rpc('openDir');break;
  case 'openModules':await rpc('openModules');break;
@@ -569,10 +575,11 @@ async function action(a,id){
  }
  case 'code':{
   const f=codeFiles[id];actionId=id;
-  modal('文件编码','<b>'+esc(f.p)+'</b><div class="note">内部编码　'+esc(f.id)+'</div>'+field('自定义编码',`<input type="text" maxlength="60" id="title" value="${esc(f.code)}">`)+'<p class="hint">编码仅保存到本机索引。修改编码不会更改文件名、路径或 SolidWorks 属性。移动或重命名会按新文件登记。</p>',confirmButtons('codeOK','保存编码'));break
+  modal('文件编码','<b>'+esc(f.p)+'</b><div class="note">内部编码　'+esc(f.id)+'</div>'+field('自定义编码',`<input type="text" maxlength="60" id="title" value="${esc(f.code)}">`)+(p.codePattern?'<p class="hint">当前项目规则　'+esc(p.codePattern)+'</p>':'')+'<p class="hint">编码仅保存到本机索引。修改编码不会更改文件名、路径或 SolidWorks 属性。移动或重命名会按新文件登记。</p>',confirmButtons('codeOK','保存编码'));break
  }
  case 'codeOK':{
   const value=$('title').value.trim(), f=codeFiles[actionId];
+  if(value&&!codeRule(p,value))throw Error('编码不符合当前项目正则规则。');
   if(value&&p.codes.some(x=>x.id!==f.id&&x.code.toUpperCase()===value.toUpperCase()))throw Error('项目中已有相同编码。');
   p.codes.find(x=>x.id===f.id).code=value;await persist();closeModal();render();break
  }

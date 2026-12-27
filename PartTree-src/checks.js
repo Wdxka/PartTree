@@ -79,8 +79,8 @@
   test(relatedProjects(owner,codeFiles[1]).some(x=>x.id==='related-fixture'),'识别同编码或同名零件的关联项目');
   await action('sharedImpact',1);test($('dialog').textContent.includes('关联测试项目')&&$('dialog').textContent.includes('共用零件影响分析'),'修改前显示受影响项目并要求选择');
   db.projects=db.projects.filter(x=>x!==relatedFixture);delete db.git['related-fixture'];await action('sharedClone');test(owner.sharedDecisions[codeFiles[1].id].mode==='clone','记录另存为新件的工程决策');
-  await action('code','0');$('title').value=codeFiles[1].code;
-  let denied=false;try{await action('codeOK')}catch(e){denied=e.message.includes('相同编码')}
+  await action('code','0');$('title').value='BAD-CODE';let denied=false;try{await action('codeOK')}catch(e){denied=e.message.includes('正则规则')}
+  test(denied,'项目编码正则规则拦截');$('title').value=codeFiles[1].code;denied=false;try{await action('codeOK')}catch(e){denied=e.message.includes('相同编码')}
   test(denied,'项目内重复编码拦截');closeModal();
   await action('tasks');const taskDoc=()=>document.querySelector('iframe').contentDocument;
   await until(()=>taskDoc()?.querySelector('.card')&&proj().tasks?.tasks?.length>1);
@@ -183,8 +183,8 @@
   test(!nasView.error&&nasView.rows.length===1&&!document.querySelector('[data-act=nasTake]').disabled,'共享目录恢复后刷新并允许取用');
   await action('nasTake',nasView.rows[0].id);test($('dialog').textContent.includes('已取出 R02')&&current().id==='R02','共享副本取出与原工作分支隔离');closeModal();
   await action('show','R01');await action('copy');test($('dialog').textContent.includes('已取出'),'历史版本取出');closeModal();
-  await action('settings');test($('owner')&&$('owner').value==='项目负责人','设置页显示项目负责人');$('owner').value='设计师 A';await action('preset','2');await action('prefs');
-  test(document.documentElement.classList.contains('dark')&&proj().owner==='设计师 A','皮肤切换和项目负责人保存');
+  await action('settings');test($('owner')&&$('owner').value==='项目负责人'&&$('codePattern'),'设置页显示项目负责人和编码规则');$('owner').value='设计师 A';$('codePattern').value='^MECH-[0-9]{4}$';await action('preset','2');await action('prefs');
+  test(document.documentElement.classList.contains('dark')&&proj().owner==='设计师 A'&&proj().codePattern==='^MECH-[0-9]{4}$','皮肤切换、项目负责人和编码规则保存');
   await screen('dark');
   await action('show','R01');await action('new');$('title').value='并行方案';await action('newOK');closeModal();
   await rpc('diverge',{token:work().token});await action('commit');$('title').value='另一种开孔方案';await action('sendCommit');
