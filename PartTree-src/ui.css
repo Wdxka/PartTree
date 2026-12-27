@@ -157,3 +157,6 @@ dialog .dhead .icon-btn{padding:4px}
  #page:has(#nasRows) .pagehead p{max-width:40vw}
  #page:has(#nasRows)>.padded .mono{font-size:12px}
 }
+.preview-files{max-height:150px;overflow:auto}
+.impact-check{margin-top:12px;border-left:3px solid var(--amber);padding-left:12px}
+.impact-check h3{color:var(--amber)}

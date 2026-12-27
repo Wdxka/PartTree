@@ -373,11 +373,13 @@ namespace PartTree {
             if (cmd=="pick") {
                 string path;
                 if (Program.Testing) {
-                    path = Path.Combine(Program.Home,"fixture");
+                    var other=Str(msg,"fixture")=="peer";
+                    path = Path.Combine(Program.Home,other?"关联测试项目":"fixture");
                     Directory.CreateDirectory(Path.Combine(path,"零件"));
                     File.WriteAllText(Path.Combine(path,"测试.SLDASM"),"test assembly");
                     File.WriteAllText(Path.Combine(path,@"零件\上壳.SLDPRT"),"test part");
                     File.WriteAllText(Path.Combine(path,"~$测试.SLDASM"),"lock");
+                    if(other)File.WriteAllText(Path.Combine(path,"独立件.SLDPRT"),"other part");
                 } else path=Pick(true);
                 if (path==null) return null;
                 var full = store.LocalFolder(path);
@@ -439,6 +441,12 @@ namespace PartTree {
                     Directory.CreateDirectory(dir);
                     File.WriteAllText(Path.Combine(dir,"manifest.json"),"{\"id\":\"demo-board\",\"name\":\"测试看板\",\"version\":\"1.0.0\",\"entry\":\"index.html\",\"description\":\"隔离模块测试\"}",Program.Utf);
                     File.WriteAllText(Path.Combine(dir,"index.html"),"<!doctype html><meta charset='utf-8'><h1>隔离模块</h1><p>模块页面在沙箱中运行。</p><script>document.body.dataset.module='ok'</script>",Program.Utf);
+                    return true;
+                }
+                if (cmd=="resave") {
+                    var dir=store.Folder(token);
+                    if(!dir.StartsWith(Path.Combine(Program.Home,"copies")+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new IOException();
+                    File.WriteAllText(Path.Combine(dir,@"零件\上壳.SLDPRT"),"revised while drafting");
                     return true;
                 }
                 if (cmd=="mutate") { File.WriteAllText(Path.Combine(Program.Home,@"fixture\零件\上壳.SLDPRT"),"modified part"); return true; }

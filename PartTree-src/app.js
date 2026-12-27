@@ -49,7 +49,10 @@ async function run(fn){try{return await fn()}catch(e){warn(e)}}
 async function wait(text,fn){
  if(busy) throw Error('正在处理其他操作，请稍等。');
  busy=true;$('busy').hidden=false;$('busy').querySelector('span').textContent=text;
- try{return await fn()} finally{busy=false;$('busy').hidden=true}
+ const d=$('dialog'),controls=d.open?[...d.querySelectorAll('button:enabled')]:[];
+ controls.forEach(el=>el.disabled=true);
+ if(d.open)d.setAttribute('aria-busy','true');
+ try{return await fn()} finally{busy=false;$('busy').hidden=true;controls.forEach(el=>el.disabled=false);d.removeAttribute('aria-busy')}
 }
 function modal(title,body,actions=''){
  if($('dialog').open)closeModal();
@@ -336,6 +339,7 @@ function cadPeers(entries,file,index=grouped(entries,x=>stemName(x.p))){
 }
 const codeKey=f=>(f.code||'').trim().toUpperCase();
 function projectMatches(owner){
+ if(owner.demo)return ()=>[];
  const items=db.projects.filter(p=>p!==owner&&!p.demo).flatMap(p=>(p.codes||[]).map(f=>({p,f})));
  const names=grouped(items,x=>baseName(x.f.p)),codes=grouped(items,x=>codeKey(x.f));
  return file=>[...new Set([...(names.get(baseName(file.p))||[]),...(codes.get(codeKey(file))||[])].map(x=>x.p))];
@@ -360,6 +364,7 @@ function details(){
  ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+btn('nasShare','共享此版本到 NAS','nas','small link')}
  ${fact('来源版本',c.parents.join(' + ')||'初始快照')}${fact('文件总量',c.count+' 个　·　'+size(c.bytes))}
  ${c.engineering?`<div class="engineering-detail"><b>工程变更</b><div class="row wrap">${tag(engineeringLabel(engineeringTypes,c.engineering.type),'','check')}${tag('影响 '+engineeringLabel(engineeringImpacts,c.engineering.impact),c.engineering.impact==='high'?'amber':'gray')}${tag(engineeringLabel(engineeringChecks,c.engineering.verification),c.engineering.verification==='verified'?'good':'amber')}</div>${c.engineering.reason?'<small>变更原因　'+esc(c.engineering.reason)+'</small>':''}${c.engineering.scope?'<small>影响范围　'+esc(c.engineering.scope)+'</small>':''}${c.engineering.evidence?'<small>验证方法　'+esc(c.engineering.evidence)+'</small>':''}</div>`:''}
+ ${c.sharedChecks?.length?'<div class="engineering-detail"><b>共用件处理记录</b>'+c.sharedChecks.map(x=>'<small>'+esc(x.file+' · '+impactLabels[x.mode]+' · '+x.names.join('、'))+'</small>').join('')+'</div>':''}
  ${!p.demo&&b.path?fact('工作目录',b.path)+btn('folder','打开目录','file','link small',b.id):''}
  ${r?.reason?'<div class="note">驳回理由　'+esc(r.reason)+'</div>':''}
  <div class="divider"></div><div class="row between"><h4>本次变更 · ${c.changes.length}</h4>${btn('file','全部文件','right','link small')}</div>
@@ -440,10 +445,10 @@ function projectPicker(){
  modal('切换项目',db.projects.map(p=>`<button class="option ${p===proj()?'chosen':''}" data-act="choose" data-id="${esc(p.id)}"><div class="grow"><b>${esc(p.name)}</b><small>${p.demo?'示例项目':esc(p.branches[1].path)}</small></div>${icon(p===proj()?'ok':'right')}</button>`).join(''),(canMigrate()?btn('migrate','复制旧版项目','copy'):'')+btn('import','导入本地项目','file','primary'))
 }
 let picking=null,actionId='',draft=null;
-async function pick(){
+async function pick(fixture=''){
  closeModal();
  if(!env.gitVersion)throw Error('请先将 Git for Windows 安装到标准目录，重启后再导入项目。');
- const a=await rpc('pick');if(!a)return;
+ const a=await rpc('pick',env.test?{fixture}:{});if(!a)return;
  const exists=db.projects.find(p=>p.branches.some(b=>b.token===a.token));
  if(exists){await activate(exists.id);toast('已打开登记该目录的项目。');return}
  picking=a;
@@ -465,14 +470,12 @@ function selectWork(){
 }
 async function beginCommit(){
  const p=proj(),b=work(),last=byId(b.head);
- const data=p.demo?{key:uid(),changes:[{p:p.files[1].p,op:'修改'}],count:7,bytes:last.bytes}:await wait('正在读取工作目录并比对版本…',()=>rpc('capture',{token:b.token,key:last.key}));
- if(!p.demo&&data.key===last.key&&!last.auto){toast('工作目录没有新变更，未重复提交。');return}
  let ref=last;
  while(ref?.auto&&ref.b===b.id)ref=byId(ref.parents[0]);
- let diff=data;
- if(ref&&ref!==last)diff=await wait('正在核对上次手动提交以来的变化…',()=>rpc('capture',{token:b.token,key:ref.key}));
- if(!p.demo&&!diff.changes.length){toast('与上一手动版本相同，未重复提交。');return}
- draft={...diff,b:b.id};
+ if(!ref)throw Error('找不到分支基准，请检查历史。');
+ const diff=p.demo?{key:uid(),changes:[{p:p.files[1].p,op:'修改'}],count:7,bytes:last.bytes}:await wait('正在读取工作目录并比对版本…',()=>rpc('capture',{token:b.token,key:ref.key}));
+ if(!diff.changes.length){toast('与上次手动版本内容相同，未重复提交。');return}
+ draft={project:p.id,b:b.id,head:last.id,base:ref.id,data:diff};
  const typeOptions=engineeringTypes.map(x=>`<option value="${x[0]}">${x[1]}</option>`).join('');
  const impactOptions=engineeringImpacts.map(x=>`<option value="${x[0]}" ${x[0]==='medium'?'selected':''}>${x[1]}</option>`).join('');
  const checkOptions=engineeringChecks.map(x=>`<option value="${x[0]}" ${x[0]==='pending'?'selected':''}>${x[1]}</option>`).join('');
@@ -480,14 +483,48 @@ async function beginCommit(){
  field('修改说明','<textarea id="title" rows="3" maxlength="240" placeholder="说明本次修改内容"></textarea>')+
  `<div class="row wrap"><div class="grow">${field('变更类型',`<select id="changeType">${typeOptions}</select>`)}</div><div class="grow">${field('影响等级',`<select id="changeImpact">${impactOptions}</select>`)}</div><div class="grow">${field('验证状态',`<select id="changeVerification">${checkOptions}</select>`)}</div></div>`+
  `<details class="engineering-template"><summary>填写设计变更记录（推荐）</summary><div class="stack">${field('变更原因','<input type="text" id="changeReason" maxlength="180" placeholder="为什么要改，例如干涉、强度或客户要求">')}${field('影响范围','<input type="text" id="changeScope" maxlength="180" placeholder="涉及哪些零件、装配关系、工程图或工艺">')}${field('验证方法','<input type="text" id="changeEvidence" maxlength="180" placeholder="如何验证，例如装配试装、测量或评审记录">')}</div></details>`+
- `<div class="note" style="max-height:170px;overflow:auto"><b>${diff.changes.length} 个文件变更</b>${diff.changes.map(x=>'<div>'+esc(x.op)+'　'+esc(x.p)+'</div>').join('')}</div><p class="hint">提交当前快照。提交后不会直接改变主线。</p>`,
+ '<div id="commitPreview"></div><p class="hint">确认时重新核对已保存到磁盘的文件。提交后主线保持原状。</p>',
  btn('cancel','取消')+btn('onlyCommit','仅提交')+btn('sendCommit','提交并申请合并','','primary'));
+ drawDraft()
+}
+const impactLabels={shared:'继续共用',clone:'计划另存为新件',separate:'同名或同编码，实际独立'};
+function drawDraft(){
+ const p=proj(),diff=draft.data;
+ const index=new Map(p.codes.map(f=>[f.p,f])),find=projectMatches(p);
+ draft.impacts=[];
+ if(!p.demo)for(const change of diff.changes){
+  const f=index.get(change.p)||change,related=find(f);
+  if(related.length)draft.impacts.push({file:f.p,projects:related.map(x=>x.id),names:related.map(x=>x.name)})
+ }
+ $('commitPreview').innerHTML=`<div class="note preview-files"><b>与 ${esc(draft.base)} 相比 · ${diff.changes.length} 个文件变更</b>${diff.changes.map(x=>'<div>'+esc(x.op)+'　'+esc(x.p)+'</div>').join('')}</div>`+
+ (draft.impacts.length?`<div class="stack impact-check"><h3>请核对跨项目使用范围</h3><p class="hint">同名或同编码仅作为线索。决定只记入本次变更，不会改名、写回其他项目或修改 SolidWorks 引用。另存新件需在 SolidWorks 中完成并核对。</p>
+ ${draft.impacts.map((x,i)=>field(x.file+'　·　'+x.names.join('、'),`<select id="impact-${i}"><option value="">请选择处理方式</option>${Object.entries(impactLabels).map(([v,t])=>`<option value="${v}">${esc(t)}</option>`).join('')}</select>`)).join('')}</div>`:'')
 }
 async function commitOK(apply){
  const title=required();
- if(draft.b!==work().id)throw Error('工作分支已改变，请重新提交。');
+ const p=proj(),b=work();
+ if(!draft||p.id!==draft.project||draft.b!==b.id||b.head!==draft.head)throw Error('工作分支已改变，请重新提交。');
+ if(!p.demo){
+  const fresh=await wait('正在复核提交前的文件状态…',()=>rpc('capture',{token:b.token,key:byId(draft.base).key}));
+  if(fresh.key!==draft.data.key){
+   draft.data=fresh;drawDraft();$('changeVerification').value='pending';
+   $('commitPreview').scrollIntoView({block:'nearest'});
+   throw Error(fresh.changes.length?'填写期间文件又发生变化。预览已更新，说明已保留，请重新核对后再提交。':'文件已恢复到基准版本，没有可提交的变更。')
+  }
+  if(!fresh.changes.length)throw Error('当前没有可提交的变更。')
+ }
+ const sharedChecks=draft.impacts.map((x,i)=>{
+  const el=$('impact-'+i),mode=el.value;
+  if(!mode){el.focus();throw Error('请为可能跨项目使用的文件选择处理方式。')}
+  return {...x,mode}
+ });
  const engineering={type:$('changeType')?.value||'other',impact:$('changeImpact')?.value||'medium',verification:$('changeVerification')?.value||'pending',reason:$('changeReason')?.value.trim()||'',scope:$('changeScope')?.value.trim()||'',evidence:$('changeEvidence')?.value.trim()||''};
- const c=addCommit({...draft,engineering},title,false,apply);await persist();closeModal();resetView();render();toast('已保存 '+c.id+(apply?'，已提交审核':''))
+ const c=addCommit({...draft.data,engineering,sharedChecks},title,false,apply);
+ if(sharedChecks.length){
+  p.sharedDecisions??={};const codes=new Map(p.codes.map(f=>[f.p,f.id]));
+  for(const item of sharedChecks)p.sharedDecisions[codes.get(item.file)||item.file]={...item,time:c.time}
+ }
+ await persist();draft=null;closeModal();resetView();render();toast('已保存 '+c.id+(apply?'，已提交审核':''))
 }
 async function newBranch(){
  const name=required(),p=proj(),c=current();
@@ -550,6 +587,7 @@ function setSkinFields(s){
 function formSkin(){return {format:'PartTree.Skin.1',mode:$('mode').value,accent:$('accent').value,background:$('background').value,font:+$('font').value,density:$('density').value}}
 async function action(a,id){
  if(busy||saving||watching&&a!=='cancel')return toast('正在处理项目，请稍候。');
+ if(busy||saving)return;
  if(a==='exit')return rpc('exit');
  if(a==='signIn')return loginGitHub();
  if(!db||document.body.classList.contains('locked'))return;

@@ -92,10 +92,6 @@
   test($('fileCounter').textContent.startsWith('0 / 7')&&$('fileRows').querySelector('[data-act=clearFiles]'),'无匹配的文件显示计数和清除入口');
   await action('clearFiles');test($('fileRows').querySelectorAll('tbody tr').length===7,'一键恢复全部文件');
   await action('cadLinks',1);test($('dialog').textContent.includes('上壳.SLDDRW')&&$('dialog').textContent.includes('实际引用路径'),'提示配套零件、装配体和工程图的引用核对');closeModal();
-  const owner=proj(),relatedFixture=structuredClone(owner);relatedFixture.id='related-fixture';relatedFixture.demo=false;relatedFixture.name='关联测试项目';relatedFixture.codes=[{p:'上壳.SLDPRT',id:'RELATED-1',code:codeFiles[1].code}];db.git['related-fixture']=structuredClone(db.git[owner.id]);db.projects.push(relatedFixture);
-  test(relatedProjects(owner,codeFiles[1]).some(x=>x.id==='related-fixture'),'识别同编码或同名零件的关联项目');
-  await action('sharedImpact',1);test($('dialog').textContent.includes('关联测试项目')&&$('dialog').textContent.includes('共用零件影响分析'),'修改前显示受影响项目并要求选择');
-  db.projects=db.projects.filter(x=>x!==relatedFixture);delete db.git['related-fixture'];await action('sharedClone');test(owner.sharedDecisions[codeFiles[1].id].mode==='clone','记录另存为新件的工程决策');
   await action('code','0');$('title').value='BAD-CODE';let denied=false;try{await action('codeOK')}catch(e){denied=e.message.includes('正则规则')}
   test(denied,'项目编码正则规则拦截');$('title').value=codeFiles[1].code;denied=false;try{await action('codeOK')}catch(e){denied=e.message.includes('相同编码')}
   test(denied,'项目内重复编码拦截');closeModal();
@@ -292,13 +288,34 @@
   await action('settings');test($('owner')&&$('owner').value===env.user&&$('codePattern'),'设置页显示项目负责人和编码规则');$('codePattern').value='^MECH-[0-9]{4}$';await action('preset','2');await action('prefs');
   test(document.documentElement.classList.contains('dark')&&proj().owner===env.user&&proj().codePattern==='^MECH-[0-9]{4}$','皮肤切换、项目负责人和编码规则保存');
   await screen('dark');
+  const originalProject=proj().id,originalCode=proj().codes.find(f=>cadKind(f.p)==='part').code;
+  await pick('peer');await action('importOK');
+  const peerProject=proj().id;
+  await action('file');await until(()=>$('fileRows')?.querySelector('td'));
+  await action('code',codeFiles.findIndex(f=>f.p==='独立件.SLDPRT'));$('title').value=originalCode;await action('codeOK');
+  await until(()=>$('fileRows')?.querySelector('td'));
+  test(relatedProjects(proj(),codeFiles.find(f=>f.p==='独立件.SLDPRT'))[0]?.id===originalProject,'独立导入项目允许重号，异名同编码触发复核');
+  await activate(originalProject);await action('show','R01');await action('file');await until(()=>$('fileRows')?.querySelector('td'));
+  const capIndex=codeFiles.findIndex(f=>cadKind(f.p)==='part');
+  await action('sharedImpact',capIndex);test($('dialog').textContent.includes('关联测试项目')&&$('dialog').textContent.includes('共用零件影响分析'),'从独立项目索引显示可能受影响的项目');
+  await action('sharedClone');await until(()=>$('fileRows')?.querySelector('td'));
+  const shared=proj().sharedDecisions[codeFiles[capIndex].id];
+  test(shared.mode==='clone'&&shared.projects[0]===peerProject&&codeFiles[capIndex].code===originalCode,'标记另存意向保留原路径、编码和受影响项目');
   await action('show','R01');await action('new');$('title').value='并行方案';await action('newOK');closeModal();
   await rpc('diverge',{token:work().token});await scan(true);
   test(nasView.queue.items.length===1&&nasView.queue.items[0].oid===oidOf(current())&&current().auto,'新建自动小版本按授权进入共享队列');
   await action('nas');await until(()=>!nasView.loading);await action('nasAuto');await action('nasAutoOff');
   test(!autoRule()&&nasView.queue.items.length===1,'关闭自动共享后待传项保留给工程师处理');
   await action('nasPending');await action('nasDrop',nasView.queue.items[0].id);closeModal();await action('tree');
-  await action('commit');$('title').value='另一种开孔方案';await action('sendCommit');
+  await action('commit');$('title').value='另一种开孔方案';$('changeVerification').value='verified';
+  const oldKey=draft.data.key,preCount=proj().commits.length;
+  denied=false;try{await action('sendCommit')}catch(e){denied=e.message.includes('可能跨项目')}
+  test(denied&&$('impact-0')&&$('commitPreview').innerText.includes('关联测试项目'),'每次手动提交前明确共用件影响范围并要求选择');
+  $('impact-0').value='shared';await rpc('resave',{token:work().token});
+  denied=false;try{await action('sendCommit')}catch(e){denied=e.message.includes('预览已更新')}
+  test(denied&&proj().commits.length===preCount&&oldKey!==draft.data.key&&$('title').value==='另一种开孔方案'&&$('changeVerification').value==='pending'&&!$('impact-0').value,'提交期间再次保存时保留说明，更新快照并要求重新确认');
+  $('impact-0').value='separate';await screen('impact');await action('sendCommit');
+  test(current().sharedChecks[0].mode==='separate'&&current().sharedChecks[0].projects[0]===peerProject&&current().key!==oldKey,'手动版本保存真实共用件决策和最新快照');
   await action('check');await action('approve',proj().reviews.at(-1).id);
   test($('dialog').textContent.includes('1 个双方改动')&&$('dialog').textContent.includes('上壳.SLDPRT')&&!$('dialog').querySelector('[data-act=approveOK]')&&branch('main').head==='R02','Git 共同版本识别同一零件两种改动，保护主线');
   await screen('conflict');closeModal();
