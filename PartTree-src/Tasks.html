@@ -565,6 +565,8 @@ function showTask(id) {
     const section = el(body, "div", null, "section");
     el(section, "h3", "交付说明");
     el(section, "p", task.delivery, "description");
+    if (task.deliveryEvidence) el(section, "p", "验证方式：" + task.deliveryEvidence, "muted");
+    if (task.deliveryReference) el(section, "p", "关联版本：" + task.deliveryReference, "muted");
   }
   if (task.reason) el(body, "p", "驳回理由：" + task.reason, "reason");
   const swap = pendingSwap(id);
@@ -587,12 +589,7 @@ function showTask(id) {
     }, "任务已认领。", () => showTask(id)), "primary");
   }
   if (task.stage === "active" && task.assignee === member && !swap) {
-    button(actions, "提交交付", () => showNote(task, "提交交付", "交付说明", note => {
-      task.delivery = note;
-      task.reason = "";
-      task.stage = "review";
-      history(task, "提交交付", note);
-    }), "primary");
+    button(actions, "提交交付", () => showDeliveryForm(task), "primary");
     if (swapCandidates(task).length) button(actions, "申请交换", () => showSwapRequest(task));
   }
   if (task.stage === "review" && canReview(task)) {
@@ -649,6 +646,42 @@ function showRewardEditor(task) {
     }, "经验已更新。", () => showTask(task.id));
   });
   reward.focus();
+}
+
+function showDeliveryForm(task) {
+  const body = openDialog("提交交付");
+  const form = el(body, "form", null, "fields");
+  const note = field(form, "交付说明", "note", "textarea", true);
+  note.required = true;
+  note.maxLength = 1000;
+  const evidence = field(form, "验证方式", "evidence", "select", true);
+  for (const [value, label] of [["assembly", "装配试装"], ["measure", "尺寸测量"], ["drawing", "工程图核对"], ["material", "材料与表面确认"], ["other", "其他"]]) {
+    const option = el(evidence, "option", label);
+    option.value = value;
+  }
+  const reference = field(form, "关联版本或记录", "reference", "text", true);
+  reference.placeholder = "例如 S08、测量记录或评审编号，可留空";
+  const error = formError(el(form, "div", null, "wide"));
+  const actions = el(form, "div", null, "wide actions");
+  submitButton(actions, "提交交付");
+  button(actions, "返回", () => showTask(task.id));
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const value = note.value.trim();
+    if (!value) {
+      error.textContent = "请填写交付说明。";
+      return;
+    }
+    commit(() => {
+      task.delivery = value;
+      task.deliveryEvidence = evidence.value;
+      task.deliveryReference = reference.value.trim();
+      task.reason = "";
+      task.stage = "review";
+      history(task, "提交交付", value + " · " + evidence.options[evidence.selectedIndex].textContent);
+    }, "交付已提交，等待负责人审核。", () => showTask(task.id));
+  });
+  note.focus();
 }
 
 function showNote(task, title, label, update) {
