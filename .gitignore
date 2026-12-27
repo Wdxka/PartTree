@@ -3,6 +3,8 @@
 !/.gitignore
 !/.gitattributes
 !/README.md
+!/.github/
+!/.github/ISSUE_TEMPLATE/
 !/PartTree-模块扩展说明.md
 !/PartTree-NAS-试用说明.md
 !/本地测试-PartTree.mjs
