@@ -293,6 +293,7 @@ const engineeringTypes=[['structure','结构改动'],['dimension','尺寸与公�
 const engineeringImpacts=[['low','低'],['medium','中'],['high','高']];
 const engineeringChecks=[['pending','待验证'],['verified','已验证'],['na','不适用']];
 const engineeringLabel=(list,key)=>list.find(x=>x[0]===key)?.[1]||key||'未填写';
+const releaseChecks=[['model','模型已重建，特征树和材料无错误'],['references','装配体外部引用已核对'],['drawing','工程图、标题栏和版本标记已核对'],['bom','BOM、材料和制造要求已核对'],['owner','项目负责人已确认发布范围']];
 function details(){
  const c=current(),p=proj(),b=branch(c.b),r=p.reviews.find(r=>r.ref===c.id),pub=p.releases.find(r=>r.ref===c.id);
  const foot=(p.demo?btn('demo','操作演练','demo'):btn('copy','取出副本','copy'))+
@@ -336,7 +337,7 @@ function reviewPage(){
  }).join('');
  $('page').innerHTML=topBar('本地模拟项目负责人   ·   当前主线 '+main.head,btn('release','发布正式版','tag','primary'))+
  '<h3>合并申请</h3><div class="pane" style="flex:none">'+(rows||empty('暂无申请。可从分支的手动提交节点申请合并。'))+'</div><h3>正式版本</h3><div class="pane" style="flex:none">'+
- (p.releases.slice().reverse().map(r=>`<div class="review">${tag('正式版','good','tag')}<div class="grow"><b>${esc(r.name)}</b><small>${esc(r.ref)}　·　${fmt(r.time)}</small></div>${btn('show','版本详情','','small',r.ref)}</div>`).join('')||empty('暂无正式版，合入主线后可单独发布。'))+'</div>';
+ (p.releases.slice().reverse().map(r=>`<div class="review">${tag('正式版','good','tag')}<div class="grow"><b>${esc(r.name)}</b><small>${esc(r.ref)}　·　${fmt(r.time)}</small>${r.checklist?'<small>发布检查 '+Object.values(r.checklist).filter(Boolean).length+'/'+releaseChecks.length+' 项已确认</small>':''}</div>${btn('show','版本详情','','small',r.ref)}</div>`).join('')||empty('暂无正式版，合入主线后可单独发布。'))+'</div>';
 }
 function codeChanges(p,changes){
  const known=new Set(p.codes.map(c=>c.p));
@@ -571,10 +572,12 @@ async function action(a,id){
  }
  case 'approveOK':await decide(true);break;
  case 'rejectOK':await decide(false);break;
- case 'release':modal('发布正式版',field('发布名称','<input type="text" id="title" maxlength="64" placeholder="例如：V1.0 打样版">')+'<p class="hint">将当前主线 '+esc(m.head)+' 标为本地正式版，后续修改不会改变此标记指向的文件。</p>',confirmButtons('releaseOK','确认发布'));break;
+ case 'release':modal('发布正式版',field('发布名称','<input type="text" id="title" maxlength="64" placeholder="例如：V1.0 打样版">')+'<p class="hint">将当前主线 '+esc(m.head)+' 标为本地正式版，后续修改不会改变此标记指向的文件。发布前请逐项确认工程检查清单。</p><div class="release-checklist">'+releaseChecks.map(x=>`<label><input type="checkbox" id="releaseCheck-${x[0]}"> <span>${esc(x[1])}</span></label>`).join('')+'</div>',confirmButtons('releaseOK','确认发布'));break;
  case 'releaseOK':{
   const name=required();if(p.releases.some(r=>r.name===name))throw Error('发布名称已经存在。');
-  p.releases.push({name,ref:m.head,time:now()});await persist();closeModal();render();toast('已发布 '+name);break
+  const checklist=Object.fromEntries(releaseChecks.map(x=>[x[0],!!$('releaseCheck-'+x[0])?.checked]));
+  const missing=releaseChecks.filter(x=>!checklist[x[0]]);if(missing.length)throw Error('请先完成发布检查：'+missing.map(x=>x[1]).join('、'));
+  p.releases.push({name,ref:m.head,time:now(),checklist});await persist();closeModal();render();toast('已发布 '+name);break
  }
  }
 }

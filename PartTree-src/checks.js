@@ -130,8 +130,10 @@
   test($('dialog').textContent.includes('送审修改')&&$('dialog').textContent.includes('上壳.SLDPRT')&&!!$('dialog').querySelector('[data-act=approveOK]'),'审核以 Git 共同版本核对送审改动');
   await action('approveOK');
   test(branch('main').head==='R02'&&!proj().releases.length,'合入与发布分开');
-  await action('release');$('title').value='V1.0';await action('releaseOK');
-  test(proj().releases[0].ref==='R02','锁定正式版本');
+  await action('release');$('title').value='V1.0';let releaseBlocked=false;try{await action('releaseOK')}catch(e){releaseBlocked=e.message.includes('发布检查')}
+  test(releaseBlocked&&$('dialog').open,'发布前强制完成工程检查清单');
+  ['model','references','drawing','bom','owner'].forEach(k=>$('releaseCheck-'+k).checked=true);await action('releaseOK');
+  test(proj().releases[0].ref==='R02'&&Object.values(proj().releases[0].checklist).every(Boolean),'锁定正式版本并保存检查结果');
   await action('show','R02');await action('git');
   const log=gitCache.get(proj().id);
   test(log.parents.R02.join(',')==='R01,S02'&&log.heads.main==='R02','从 Git 读取双父合并和主线指向');
