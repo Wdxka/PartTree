@@ -154,10 +154,17 @@
   await action('diffFilter','all');
   await action('approveOK');
   test(branch('main').head==='R02'&&!proj().releases.length,'合入与发布分开');
-  await action('release');$('title').value='V1.0';let releaseBlocked=false;try{await action('releaseOK')}catch(e){releaseBlocked=e.message.includes('发布检查')}
+  const deliveryPart=proj().codes.find(x=>cadKind(x.p)==='part');
+  deliveryPart.code='MECH-0042';await persist();await action('release');$('title').value='V1.0';let releaseBlocked=false;try{await action('releaseOK')}catch(e){releaseBlocked=e.message.includes('发布检查')}
   test(releaseBlocked&&$('dialog').open,'发布前强制完成工程检查清单');
   ['model','references','drawing','bom','owner'].forEach(k=>$('releaseCheck-'+k).checked=true);await action('releaseOK');
   test(proj().releases[0].ref==='R02'&&Object.values(proj().releases[0].checklist).every(Boolean),'锁定正式版本并保存检查结果');
+  deliveryPart.code='MECH-0099';await persist();
+  test(proj().releases[0].codes.find(x=>x.id===deliveryPart.id)?.code==='MECH-0042','发布时固定文件内部编码和自定义编码');
+  test(await deniedRpc('delivery',{...refOf(byId('S02')),release:0}),'拒绝将同一快照的非发布节点当正式版导出');
+  await action('delivery','0');test($('dialog').innerText.includes('发布时为准'),'导出前明示 CAD、校验清单和发布身份范围');
+  await action('deliverySave','0');test($('dialog').innerText.includes('.zip')&&/^[a-f0-9]{64}$/.test($('deliveryHash')?.textContent),'从正式版标签导出 ZIP 并回读校验');
+  await screen('delivery');closeModal();
   await action('show','R02');await action('git');
   const log=gitCache.get(proj().id);
   test(log.parents.R02.join(',')==='R01,S02'&&log.heads.main==='R02','从 Git 读取双父合并和主线指向');

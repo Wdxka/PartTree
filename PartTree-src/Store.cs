@@ -160,9 +160,13 @@ namespace PartTree {
             foreach(var p in old.Keys) changes.Add(new { p, op = "移除" });
             return new { key, count = files.Count, bytes = files.Sum(f => f.size), changes };
         }
-        public string Restore(string key,string target,List<Entry> gitFiles=null, Action<Entry,string> externalCopy=null) {
+        internal string OutputFolder(string target) {
             var dest = LocalFolder(target);
             if (roots.Values.Any(w => Inside(dest,w))) throw new IOException("请选在已登记的工作目录之外，以免副本被重复收录。");
+            return dest;
+        }
+        public string Restore(string key,string target,List<Entry> gitFiles=null, Action<Entry,string> externalCopy=null) {
+            var dest = OutputFolder(target);
             var list = gitFiles ?? Files(key);
             if (list.Count == 0) throw new IOException("此版本没有文件。");
             string name = "PartTree-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N").Substring(0,8);

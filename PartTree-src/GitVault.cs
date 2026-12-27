@@ -18,7 +18,14 @@ namespace PartTree {
             public string[] parents {get;set;} public bool auto {get;set;}
         }
         public class Branch { public string id {get;set;} public string head {get;set;} public string name {get;set;} }
-        public class Release { public string name {get;set;} public string @ref {get;set;} public string time {get;set;} }
+        public class Code { public string p {get;set;} public string id {get;set;} public string code {get;set;} }
+        public class Release {
+            public string name {get;set;} public string @ref {get;set;} public string time {get;set;}
+            public string stage {get;set;} public string publishedBy {get;set;}
+            public Dictionary<string,bool> checklist {get;set;}
+            public string[] skipped {get;set;}
+            public Code[] codes {get;set;}
+        }
         public class Review { public string @ref {get;set;} public string @base {get;set;} public string status {get;set;} }
         public class Project {
             public string name {get;set;}
@@ -314,6 +321,16 @@ namespace PartTree {
             var selected=p.commits.Single(c=>c.id==version);
             if(key!=selected.key)throw new InvalidDataException("版本与文件清单不匹配。");
             return ReadFiles(DirectoryOf(project),state.git[project][version],key);
+        }
+        public string ConfirmRelease(string project,int index,string version) {
+            Map ids;
+            string dir=RemoteSource(project,out ids);
+            string tag="refs/tags/"+Tag(index);
+            string target=git.Run(dir,"rev-parse --verify "+tag+"^{commit}");
+            if(!ids.ContainsKey(tag)||!ids.ContainsKey("refs/heads/main")||!Regex.IsMatch(version,@"\AR[0-9]+\z"))throw Drift();
+            var state=Parse(store.Load());
+            if(state.git[project][version]!=target) throw Drift();
+            return target;
         }
         List<Store.Entry> ReadFiles(string dir,string oid,string key) {
             string body=git.Run(dir,"cat-file blob "+GitRunner.Oid(oid)+":manifest.json");

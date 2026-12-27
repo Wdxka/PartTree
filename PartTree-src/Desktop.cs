@@ -152,9 +152,10 @@ namespace PartTree {
             } catch(Exception ex) { Fail(ex); }
         }
         void Fail(Exception ex) { exiting=true; Program.Fatal(ex); Close(); }
-        string Pick(bool source) {
+        string Pick(bool source,bool delivery=false) {
             using(var d = new FolderBrowserDialog()) {
-                d.Description = source ? "选择本地项目工作目录（递归读取 SLDPRT、SLDASM、SLDDRW，保留原文件）" : "选择工作目录之外的父目录。PartTree 会新建文件夹，保留目录结构并校验副本。";
+                d.Description = delivery ? "选择工作目录以外的本地文件夹。PartTree 将创建新的工程交付 ZIP 文件。" :
+                    source ? "选择本地项目工作目录（递归读取 SLDPRT、SLDASM、SLDDRW，保留原文件）" : "选择工作目录之外的父目录。PartTree 会新建文件夹，保留目录结构并校验副本。";
                 d.ShowNewFolderButton=!source;
                 return d.ShowDialog(this)==DialogResult.OK ? d.SelectedPath : null;
             }
@@ -345,6 +346,13 @@ namespace PartTree {
             }
             if (cmd=="capture") return await Disk(() => store.Capture(token,key));
             if (cmd=="files") return await Disk(() => gitVault.Files(project,version,key));
+            if (cmd=="delivery") {
+                var dest=Program.Testing?Path.Combine(Program.Home,"deliveries"):Pick(false,true);
+                if(dest==null)return null;
+                if(Program.Testing)Directory.CreateDirectory(dest);
+                int index=Number(msg,"release",-1);
+                return await Disk(()=>DeliveryPack.Create(store,gitVault,project,index,version,key,dest));
+            }
             if (cmd=="copy") {
                 string dest = Program.Testing ? Path.Combine(Program.Home,"copies") : Pick(false);
                 if (dest==null) return null;

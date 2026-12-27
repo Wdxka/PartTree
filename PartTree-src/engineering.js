@@ -159,3 +159,70 @@ async function meetingAction(a,id){
 }
 let jumpTask='';
 window.initialTask=()=>{const id=jumpTask;jumpTask='';return id};
+
+const deliveryStages=['打样','试产','量产','其他'];
+async function prepareRelease(){
+ const p=proj(),c=byId(branch('main').head);
+ const files=await wait('正在读取主线清单…',()=>manifestAt(p,c));
+ const index=new Map(p.codes.map(x=>[fileKey(x.p),x]));
+ const blank=files.filter(f=>!index.get(fileKey(f.p))?.code).length;
+ const kinds=new Set(files.map(f=>cadKind(f.p)));
+ const skipKeys=new Set();
+ if(!kinds.has('assembly'))skipKeys.add('references');
+ if(!kinds.has('drawing'))skipKeys.add('drawing');
+ const remaining=p.reviews.filter(r=>r.status==='待审核').length;
+ modal('发布正式版',`<div class="row wrap">${tag(c.id,'','tree')}<b>${esc(p.name)}</b>${tag(files.length+' 个文件','gray')}</div>
+ <div class="row"><div class="grow">${field('发布名称','<input type="text" id="title" maxlength="64" placeholder="例如 V1.0">')}</div>
+ ${field('用途','<select id="releaseStage">'+deliveryStages.map(x=>'<option>'+x+'</option>').join('')+'</select>')}</div>
+ <p class="hint">正式版锁定主线快照与文件编码。${remaining?'另有 '+remaining+' 条待审申请，未纳入本次发布。':''}${blank?'有 '+blank+' 个文件尚未设置自定义编码。':''}</p>
+ <div class="release-checklist">${releaseChecks.map(([id,label])=>`<div class="row between"><label><input type="checkbox" id="releaseCheck-${id}"><span>${esc(label)}</span></label>${skipKeys.has(id)?`<label class="hint"><input type="checkbox" id="skip-${id}">不涉及</label>`:''}</div>`).join('')}</div>
+ <p class="hint">检查结果由负责人填写。文件清单不含项目外的引用、设计表和贴图。</p>`,confirmButtons('releaseOK','确认发布'));
+ $('releaseStage').dataset.ref=c.id;
+ for(const key of skipKeys){
+  const item=$('releaseCheck-'+key),skip=$('skip-'+key);
+  skip.onchange=()=>{if(skip.checked)item.checked=false;item.disabled=skip.checked}
+ }
+}
+async function finishRelease(){
+ const p=proj(),name=required(),stage=$('releaseStage').value,c=byId(branch('main').head);
+ if(c.id!==$('releaseStage').dataset.ref)throw Error('主线已改变，请重新核对。');
+ if(p.releases.some(r=>r.name.toLowerCase()===name.toLowerCase()))throw Error('发布名称已经存在。');
+ const checklist=Object.fromEntries(releaseChecks.map(([key])=>[key,$('releaseCheck-'+key).checked]));
+ const skipped=releaseChecks.map(([key])=>key).filter(key=>$('skip-'+key)?.checked);
+ const missing=releaseChecks.filter(([key])=>!checklist[key]&&!skipped.includes(key));
+ if(missing.length)throw Error('请先完成发布检查，尚有 '+missing.length+' 项。');
+ const files=await wait('正在锁定主线与文件编码…',()=>manifestAt(p,c));
+ const index=new Map(p.codes.map(x=>[fileKey(x.p),x]));
+ const codes=files.map(f=>{
+  const x=index.get(fileKey(f.p));
+  if(!x?.id)throw Error('文件缺少内部编码。'+f.p);
+  return {p:f.p,id:x.id,code:x.code||''}
+ });
+ p.releases.push({name,stage,ref:c.id,time:now(),publishedBy:p.demo?ownerOf(p):env.user,checklist,skipped,codes});
+ await persist();closeModal();render();toast('已发布 '+name+' · '+c.id)
+}
+function releaseRow(r){
+ const p=proj(),i=p.releases.indexOf(r);
+ const n=releaseChecks.filter(([key])=>r.checklist?.[key]).length;
+ return `<div class="review wrap">${tag(r.stage||'正式版','good','tag')}<div class="grow">
+ <b>${esc(r.name)}</b><small>${esc(r.ref)} · ${fmt(r.time)}${r.publishedBy?' · '+esc(r.publishedBy):''}</small>
+ ${r.checklist?`<small>已确认 ${n} 项${r.skipped?.length?' · 不涉及 '+r.skipped.length+' 项':''}</small>`:''}</div>
+ <div class="row wrap">${btn('show','版本详情','','small',r.ref)}${p.demo?'':btn('delivery','导出交付包','copy','small',i)}</div></div>`
+}
+async function deliveryAction(a,id){
+ const p=proj(),index=Number(id),r=p.releases[index];
+ if(!r||p.demo)throw Error('请先选择本机项目的正式版。');
+ const c=byId(r.ref);
+ if(a==='delivery'){
+  modal('导出工程交付包',`<div class="row wrap">${tag(r.stage||'正式版','good','tag')}<b>${esc(r.name)} · ${esc(c.id)}</b></div>
+  <div class="note">${esc(p.name)} · ${c.count} 个文件 · ${size(c.bytes)}<br>Git ${esc(oidOf(c).slice(0,12))}</div>
+  <p>ZIP 包含 CAD 原文件、相对路径、文件清单、校验值、发布人和交付说明。${r.codes?'文件编码以发布时为准。':'该正式版没有历史编码，编码列将留空。'}</p>
+  <p class="hint">导出到本机新文件。不会上传到 GitHub 或 NAS。对外发送前请检查项目保密要求和外部引用。</p>`,
+  btn('cancel','取消')+btn('deliverySave','选择目录并导出','copy','primary',index));return
+ }
+ const result=await wait('正在生成 ZIP 并逐文件回读校验…',()=>rpc('delivery',{...refOf(c),release:index}));
+ if(!result)return;
+ modal('交付包已校验',tag(result.count+' 个文件 · '+size(result.bytes),'good','ok')+
+  `<div class="note">${esc(result.path)}</div><div><small>ZIP 的 SHA-256</small><div class="mono" id="deliveryHash">${esc(result.sha256)}</div></div>
+  <p class="hint">请完整解压，在 SolidWorks 中复核装配体和工程图实际引用的文件。</p>`,btn('cancel','完成','','primary'))
+}

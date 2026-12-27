@@ -30,3 +30,36 @@ if ($process.ExitCode -ne 0 -or !$result.ok -or $result.error -or $result.errors
     $result.errors
     throw "Test failure $($result.error)"
 }
+
+# Read the final archive independently of the writer, after the working copy changed.
+$packages = @(Get-ChildItem -LiteralPath (Join-Path $run.FullName 'deliveries') -File)
+if ($packages.Count -ne 1 -or $packages[0].Extension -ne '.zip') { throw 'Expected one complete delivery ZIP' }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead($packages[0].FullName)
+try {
+    function Read-DeliveryText([string]$EntryName) {
+        $reader = [IO.StreamReader]::new($zip.GetEntry($EntryName).Open(),[Text.Encoding]::UTF8)
+        try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+    }
+    $body = Read-DeliveryText 'manifest.json'
+    $meta = $body | ConvertFrom-Json
+    $csv = Read-DeliveryText '文件清单.csv'
+    $info = Read-DeliveryText '交付说明.txt'
+    if ($meta.version -ne 'R02' -or $meta.count -ne 2 -or $zip.Entries.Count -ne 5 -or
+        $meta.files.code -notcontains 'MECH-0042' -or $csv -notmatch 'MECH-0042' -or
+        ($body+$csv+$info) -match 'MECH-0099|shared-test|feedback|\.git\\|[a-z]:\\') {
+        throw 'Unexpected delivery metadata, file count or local information'
+    }
+    foreach ($row in $meta.files) {
+        $entry = $zip.GetEntry($row.path)
+        if (!$row.path.StartsWith('CAD/') -or $entry.Length -ne $row.bytes) { throw 'Invalid CAD entry' }
+        $stream = $entry.Open()
+        try {
+            if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $row.sha256) {
+                throw 'Unverified delivery contents'
+            }
+        } finally { $stream.Dispose() }
+        Write-Output ("Verified " + $row.path + " " + $row.code)
+    }
+    if ((Read-DeliveryText 'CAD/零件/上壳.SLDPRT') -ne 'modified part') { throw 'Wrong CAD revision' }
+} finally { $zip.Dispose() }
