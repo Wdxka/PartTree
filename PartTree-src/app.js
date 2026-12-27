@@ -151,6 +151,10 @@ function engineeringSummary(p){
  if(types.asm&&(!types.drw||!types.prt))warnings.push('装配体与关联文件需复核');
  return {main,pending,autoCount,head,files,types,warnings,release:p.releases.find(r=>r.ref===main.head)};
 }
+function branchWorkStatus(p,b){
+ const commits=p.commits.filter(c=>c.b===b.id),pending=p.reviews.filter(r=>r.status==='待审核'&&commits.some(c=>c.id===r.ref)).length,autos=commits.filter(c=>c.auto).length;
+ return {count:commits.length,pending,autos,last:commits.at(-1)?.id||b.head};
+}
 function engineeringModal(){
  const p=proj(),s=engineeringSummary(p),counts=`${s.types.prt} 个零件 · ${s.types.asm} 个装配体 · ${s.types.drw} 张工程图`;
  const warnings=s.warnings.length?s.warnings.map(x=>tag(x,'amber','clock')).join(' '):tag('当前没有明显门禁提醒','good','ok');
@@ -524,7 +528,7 @@ async function action(a,id){
    toast('已复制 '+real.length+' 个项目，当前使用手动检查。')
   });break
  }
- case 'switchWork':modal('切换工作分支','<p class="hint">切换后将检查所选分支的工作目录。其他目录保持原样，主线通过审核更新。</p>'+p.branches.slice(1).map(b=>`<button data-act="activateWork" data-id="${esc(b.id)}" class="option ${b.id===p.work?'chosen':''}"><div class="grow"><b>${esc(b.name)}　·　${esc(b.head)}</b><small>${esc(b.path||'示例分支')}</small></div>${icon(b.id===p.work?'ok':'right')}</button>`).join(''),btn('cancel','取消'));break;
+ case 'switchWork':modal('切换工作分支','<p class="hint">切换后将检查所选分支的工作目录。其他目录保持原样，主线通过审核更新。</p>'+p.branches.slice(1).map(b=>{const s=branchWorkStatus(p,b);return `<button data-act="activateWork" data-id="${esc(b.id)}" class="option ${b.id===p.work?'chosen':''}"><div class="grow"><b>${esc(b.name)}　·　${esc(b.head)}</b><small>${esc(b.path||'示例分支')}　·　${s.count} 个版本　·　${s.pending?'待审核 '+s.pending+' 项':s.autos?'自动版本 '+s.autos+' 个':'已同步'}</small></div>${icon(b.id===p.work?'ok':'right')}</button>`}).join(''),btn('cancel','取消'));break;
  case 'activateWork':p.work=id;await persist();closeModal();resetView();render();break;
  case 'preset':setSkinFields(presets[id]);break;
  case 'skinIn':{const s=await rpc('skinIn');if(s)setSkinFields(JSON.parse(s));break}

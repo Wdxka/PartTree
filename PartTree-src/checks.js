@@ -129,7 +129,7 @@
   const first=proj().reviews[0].id;
   await action('new');$('title').value='试装分支';await action('newOK');closeModal();
   test(work().path.includes('copies')&&work().head==='S02','新分支建立独立工作副本');
-  await action('switchWork');await action('activateWork','a');
+  await action('switchWork');test($('dialog').textContent.includes('个人设计')&&$('dialog').textContent.includes('个版本'),'切换工作分支时显示版本、待审核和同步状态');await action('activateWork','a');
   test(work().name==='个人设计'&&work().path.endsWith('fixture'),'工作分支切换');
   await action('check');await action('approve',first);
   test($('dialog').textContent.includes('送审修改')&&$('dialog').textContent.includes('上壳.SLDPRT')&&!!$('dialog').querySelector('[data-act=approveOK]'),'审核以 Git 共同版本核对送审改动');
