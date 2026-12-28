@@ -52,6 +52,7 @@ namespace PartTree {
         static async Task Test(string dir) {
             Program.Testing=true;
             var r=new Rig(dir);
+            Check(SwScope.Read(r.Index().Insert(1,"\"removedProjects\":[\"a\"],"))==null,"removed project cannot arm a document");
             for(int i=0;i<100;i++)await r.Next();
             Check(r.sw.calls==0,"disabled idle calls");
             var first=await r.system.Refresh();
@@ -211,8 +212,10 @@ namespace PartTree {
             try {
                 string dir=Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"sw-test-"+Guid.NewGuid().ToString("N"))).FullName;
                 Test(dir).GetAwaiter().GetResult();
-                Collaboration(dir);
                 Console.WriteLine("PASS "+passed+" SolidWorks protection checks with a synthetic session");
+                int swCount=passed;
+                Collaboration(dir);
+                Console.WriteLine("PASS "+(passed-swCount)+" collaboration checks");
                 return 0;
             } catch(Exception ex) {Console.Error.WriteLine(ex);return 1;}
         }

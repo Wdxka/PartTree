@@ -6,7 +6,7 @@ namespace PartTree {
     // Derive the write boundary from the native vault, never from a path in a
     // WebView message. Tokens are only valid in the currently signed-in vault.
     sealed class SwScope {
-        public class Index { public string current {get;set;} public Project[] projects {get;set;} }
+        public class Index { public string current {get;set;} public Project[] projects {get;set;} public string[] removedProjects {get;set;} }
         public class Project { public string id {get;set;} public string work {get;set;} public bool demo {get;set;} public bool auto {get;set;} public Branch[] branches {get;set;} }
         public class Branch { public string id {get;set;} public string token {get;set;} }
         public string project,branch,token;
@@ -14,6 +14,7 @@ namespace PartTree {
         public static SwScope Read(string json) {
             if(String.IsNullOrEmpty(json))return null;
             var index=Store.Json().Deserialize<Index>(json);
+            if(index.removedProjects!=null&&index.removedProjects.Contains(index.current))return null;
             var p=index.projects.SingleOrDefault(x=>x.id==index.current&&!x.demo);
             if(p==null||String.IsNullOrEmpty(p.work)||p.work=="main")return null;
             var b=p.branches.SingleOrDefault(x=>x.id==p.work);

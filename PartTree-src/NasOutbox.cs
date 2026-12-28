@@ -46,6 +46,7 @@ namespace PartTree {
         void Save(Data d) {Store.Atomic(path,Store.Json().Serialize(d));}
         GitVault.State State(){return Store.Json().Deserialize<GitVault.State>(store.Load());}
         static GitVault.Project Project(GitVault.State s,string id) {
+            if(s.IsRemoved(id))throw new IOException("此项目已从本机列表移除，请先恢复项目再共享。");
             var p=s.projects.SingleOrDefault(x=>!x.demo&&x.id==id);
             if(p==null||p.commits.Length<1)throw Invalid();
             return p;
@@ -64,6 +65,7 @@ namespace PartTree {
                 var s=State();
                 bool changed=false;
                 foreach(var rule in d.rules){
+                    if(s.IsRemoved(rule.project))continue;
                     var p=Project(s,rule.project);
                     var ids=s.git[p.id];
                     if(rule.cursor>p.commits.Length||ids[p.commits[rule.cursor-1].id]!=rule.anchor)throw Invalid();

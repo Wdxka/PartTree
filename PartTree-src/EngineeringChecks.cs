@@ -73,6 +73,15 @@ namespace PartTree {
             Deny(()=>box.Enqueue(destination,"p","S02",key,ids["S03"]),"wrong Git ID");
             Deny(()=>new NasOutbox(dir,45,store).Reconcile(destination),"wrong local account");
             Deny(()=>box.Send(new NasStore(Path.Combine(dir,"other")),null,item.id),"wrong NAS root");
+            data.removedProjects=new[]{"p"};save();
+            var paused=new NasOutbox(dir,44,store);
+            Check(paused.Reconcile(destination).items.Single().id==item.id,"removed project keeps queued version on restart");
+            Deny(()=>paused.Send(new NasStore(destination),null,item.id),"removed project blocks queued upload");
+            Deny(()=>paused.Enqueue(destination,"p","S03",key,ids["S03"]),"removed project blocks new uploads");
+            Deny(()=>paused.SetRule("p",destination,true),"removed project blocks enabling automatic uploads");
+            data.removedProjects=new string[0];save();
+            var resumed=box.Reconcile(destination);
+            Check(resumed.items.Single().oid==item.oid&&resumed.rules.Single().project=="p","restoring retains the authorized snapshot and rule");
             box.Remove(item.id);
             Check(new NasOutbox(dir,44,store).Reconcile(destination).items.Count==0,"cancelled item stays cancelled");
             project.commits=project.commits.Concat(new[]{new GitVault.Commit{id="S04",key=key,b="b",auto=true}}).ToArray();
@@ -105,6 +114,21 @@ namespace PartTree {
                 branches=new[]{new GitVault.Branch{id="main",head="R01"}},
                 releases=new[]{new GitVault.Release{name="old",@ref="R01",time=date}}};
             vault.Save(Store.Json().Serialize(new GitVault.State{projects=new[]{record}}));
+            var links=Store.Json().Deserialize<GitVault.State>(vault.Load()).git["archive"];
+            Func<string,string[],string> visibility=(active,removed)=>Store.Json().Serialize(
+                new {current=active,projects=new[]{record},removedProjects=removed});
+            Deny(()=>vault.Save(visibility("archive",new[]{"archive"})),"cannot activate a removed project");
+            Deny(()=>vault.Save(visibility("archive",new[]{"bad"})),"unknown removal ID rejected");
+            Deny(()=>vault.Save(visibility("",new[]{"archive","archive"})),"duplicate removal rejected");
+            Deny(()=>vault.Save("{\"projects\":[]}"),"removal cannot discard Git-backed projects");
+            vault.Save(visibility("",new[]{"archive"}));
+            var reopened=new GitVault(root,new Store(root));
+            var restored=Store.Json().Deserialize<GitVault.State>(reopened.Load());
+            Check(restored.IsRemoved("archive")&&!reopened.Empty&&restored.git["archive"]["R01"]==links["R01"],
+                "empty picker is persistent without freeing the vault");
+            var after=reopened.Save(visibility("archive",new string[0]))["archive"];
+            Check(after.Count==links.Count&&links.All(k=>after[k.Key]==k.Value)&&File.ReadAllText(part)=="CAD001",
+                "restore keeps original Git commit, tag and CAD contents");
             Deny(()=>DeliveryPack.Create(store,vault,"archive",0,"R01",key,work),"reject delivery inside a work folder");
             DeliveryPack.Create(store,vault,"archive",0,"R01",key,output);
             var archive=Directory.GetFiles(output,"*.zip").Single();

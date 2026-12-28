@@ -45,6 +45,10 @@ namespace PartTree {
         }
         public class State {
             public Project[] projects {get;set;}
+            // Visibility belongs to this account's UI index, never to the Git
+            // project itself. Keep every commit, path token and tag reachable.
+            public string[] removedProjects {get;set;}
+            public bool IsRemoved(string id) { return removedProjects!=null && removedProjects.Contains(id); }
             public Index git {get;set;}
         }
         public class Change { public string project {get;set;} public Map before {get;set;} public Map after {get;set;} }
@@ -355,8 +359,18 @@ namespace PartTree {
             string oldData=store.Load();
             var state=Parse(oldData);
             var old=Real(state);
-            var next=Real(Parse(json));
+            var requested=Parse(json);
+            var next=Real(requested);
             if(old.Keys.Except(next.Keys).Any())throw new InvalidDataException("保存时不能移除现有项目。");
+            var root=Store.Json().Deserialize<Dictionary<string,object>>(json);
+            if(requested.removedProjects!=null) {
+                var ids=new HashSet<string>(requested.projects.Select(p=>p.id));
+                object active;
+                if(requested.removedProjects.Any(id=>String.IsNullOrEmpty(id)||!ids.Remove(id)) ||
+                   !root.TryGetValue("current",out active) ||
+                   (ids.Count==0 ? (active as string)!="" : !ids.Contains(active as string)))
+                    throw new InvalidDataException("项目列表已变化，请重新选择项目。");
+            }
             var changes=new List<Change>();
             foreach(var p in next.Values) {
                 Project prev;
@@ -365,7 +379,6 @@ namespace PartTree {
                 var delta=Prepare(prev,p,state.git[p.id]);
                 if(!Equal(delta.after,delta.before))changes.Add(delta);
             }
-            var root=Store.Json().Deserialize<Dictionary<string,object>>(json);
             root["git"]=state.git;
             var nextData=Pack(root);
             if(changes.Count==0){store.Save(nextData);return state.git;}

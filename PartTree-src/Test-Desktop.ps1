@@ -39,6 +39,11 @@ if ($backupFiles.Count -ne 1 -or $backupFiles[0].Name -ne '上壳.SLDPRT' -or
     throw 'SW pre-save copy is missing, changed or duplicated'
 }
 Write-Output 'Verified isolated SW pre-save copy'
+$workingPart = Join-Path $run.FullName 'fixture\零件\上壳.SLDPRT'
+if ([IO.File]::ReadAllText($workingPart) -cne 'modified part') {
+    throw 'Project removal, re-import or restoration changed the working copy.'
+}
+Write-Output 'Verified original working copy after removal and re-import'
 # Read the final archive independently of the writer, after the working copy changed.
 $packages = @(Get-ChildItem -LiteralPath (Join-Path $run.FullName 'deliveries') -File)
 if ($packages.Count -ne 1 -or $packages[0].Extension -ne '.zip') { throw 'Expected one complete delivery ZIP' }

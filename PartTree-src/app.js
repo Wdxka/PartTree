@@ -1,6 +1,8 @@
 'use strict';
 const $=id=>document.getElementById(id), esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+ more:'M5 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M17 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0',
+ restore:'M3 10a9 9 0 1 1 2 8M3 4v6h6M12 7v5l3 2',
  sw:'M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5l-8-3Zm-4 9 3 3 5-6',
  meeting:'M9 3H4v18h5M15 3h5v18h-5M12 2v20M7 8l-2 2 2 2M17 12l2 2-2 2',
  nas:'M3 3h18v7H3zM3 14h18v7H3zM6 6.5h1m3 0h1M6 17.5h1m3 0h1',
@@ -30,7 +32,7 @@ const fmt=t=>new Intl.DateTimeFormat('zh-CN',{month:'2-digit',day:'2-digit',hour
 const size=n=>n<1024?n+' B':n>=1048576?(n/1048576).toFixed(2)+' MB':Math.max(1,Math.round(n/1024))+' KB';
 const colors=['#367bec','#119784','#9762d4','#d8872e','#d1577a','#347eaa'];
 const presets=['#225cba','#0f776c','#f2a654'].map((accent,i)=>({format:'PartTree.Skin.1',accent,background:['#e5edf7','#d7ebe5','#202935'][i],mode:['light','light','dark'][i],font:[14,14,13][i],density:['standard','relaxed','compact'][i]}));
-let db, env, page='tree',selected='',filter='',focusFile='',query='',bookmarkOnly=false,err='',lastTime='',seq=0,pending=new Map(),busy=false,toastTimer,versionOfView=0,codeFiles=[],watching=false,collabBusy=false,collabDirty=false,collabLast=0;
+let db, env, page='tree',selected='',filter='',focusFile='',query='',bookmarkOnly=false,err='',lastTime='',seq=0,pending=new Map(),busy=false,toastTimer,versionOfView=0,codeFiles=[],watching=false,collabBusy=false,collabLast=0;
 const rpc=(cmd,data={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});window.chrome.webview.postMessage({...data,cmd,id})});
 window.chrome.webview.addEventListener('message',e=>{
  if(e.data.swState){receiveSw(e.data.swState);return}
@@ -68,9 +70,13 @@ function closeModal(){
  if($('dialog').querySelector('#mode'))skin(db.skin);
  $('dialog').close()
 }
-$('dialog').addEventListener('cancel',e=>{e.preventDefault();if(!busy&&!saving)closeModal()});
+$('dialog').addEventListener('cancel',e=>{
+ e.preventDefault();if(busy||saving)return;
+ const back=$('dialog').querySelector('[data-act=projectBack]');
+ if(back)projectPicker(back.dataset.id);else closeModal()
+});
 const confirmButtons=(a,t)=>btn('cancel','取消')+btn(a,t,'','primary');
-const proj=()=>db.projects.find(p=>p.id===db.current), byId=id=>proj().commits.find(c=>c.id===id), branch=id=>proj().branches.find(b=>b.id===id), work=()=>branch(proj().work), current=()=>byId(selected)||byId(work().head);
+const proj=()=>db?.projects.find(p=>p.id===db.current&&!projectRemoved(p.id)), byId=id=>proj().commits.find(c=>c.id===id), branch=id=>proj().branches.find(b=>b.id===id), work=()=>branch(proj().work), current=()=>byId(selected)||byId(work().head);
 const who=()=>proj().demo?'设计师 A':env.user;
 const ownerOf=p=>p.demo?p.owner||'项目负责人':!p.owner||['设计师 A','设计师 B','项目负责人'].includes(p.owner)?env.user:p.owner;
 const isOwner=p=>p.demo||ownerOf(p).toLowerCase()===env.user.toLowerCase();
@@ -134,31 +140,49 @@ async function githubSettings(){
   <div class="note">CAD 文件本体继续由 NAS 管理，本功能不会上传 SolidWorks 文件。</div>`,btn('cancel','取消')+btn('githubCheck','测试远端')+btn('githubSave','保存地址')+btn('githubPush','保存并推送','','primary'));
  $('githubRemote').value=info.remote||'';
 }
-async function persist(){
+async function persist({localOnly=false}={}){
  if(saving)throw Error('正在保存，请稍后再试。');
  saving=true;
  const value=JSON.stringify(db);
  try{
-  db.git=await rpc('save',{value});saved=JSON.stringify(db);queueCollabPublish();
-  const p=proj(),log=gitCache.get(p.id);
-  if(!p.demo&&(!log||Object.keys(log.parents).length!==p.commits.length||Object.keys(log.refs).length!==p.branches.length+p.releases.length)){
+  db.git=await rpc('save',{value});saved=JSON.stringify(db);if(!localOnly)queueCollabPublish();
+  const p=proj(),log=p&&gitCache.get(p.id);
+  if(p&&!p.demo&&(!log||Object.keys(log.parents).length!==p.commits.length||Object.keys(log.refs).length!==p.branches.length+p.releases.length)){
    try{await loadLog(p)}catch(e){err=e.message;warn(e)}
   }
  }catch(e){if(saved)db=JSON.parse(saved);throw Error('保存失败。'+e.message)}
  finally{saving=false}
 }
-function collabEnabled(){return !!env?.nas&&!proj()?.demo}
+function collabEnabled(){return !!env?.nas&&!!proj()&&!proj().demo}
 function collabKey(p){if(!p)return '';if(!p.collabId)p.collabId=stableCollabId(p.name);return p.collabId}
 function collabPayload(){const p=proj(),main=p?.branches?.find(x=>x.id==='main');return p&&{project:collabKey(p),name:p.name,owner:ownerOf(p),head:main?.head||'',revision:p.collabRevision||0,tasks:JSON.stringify(p.tasks??null),reviews:JSON.stringify(p.reviews||[])}}
-async function publishCollab(){
- if(!collabEnabled())return null;const x=collabPayload();
- const result=await rpc('collabSave',{...x});
- const p=proj();if(p&&result){if(Number.isFinite(result.revision))p.collabRevision=result.revision;p.collabUpdatedBy=result.updatedBy||env.user;p.collabUpdatedAt=result.updatedAt||now();p.collabQueued=!!result.queued;p.collabError=result.error||''}
- return result;
+// A reply may arrive after a switch, removal, login or address change.
+// Retain the originating project instead of looking up the new selection.
+const collabWrites=new Map();
+function collabContext(p,generation){
+ return !!db&&!!env&&db.projects.includes(p)&&!projectRemoved(p.id)&&generation===nasView.generation
 }
-function queueCollabPublish(){
- if(!collabEnabled())return;collabDirty=true;if(collabBusy)return;collabBusy=true;
- (async()=>{try{while(collabDirty){collabDirty=false;try{await publishCollab()}catch(e){const p=proj();if(p)p.collabError=e.message}}}finally{collabBusy=false}})();
+async function queueCollabPublish(){
+ if(!collabEnabled())return;
+ const p=proj();
+ collabWrites.set(p,{generation:nasView.generation,payload:collabPayload()});
+ if(collabBusy)return;
+ collabBusy=true;
+ try{
+  while(collabWrites.size){
+   const [target,{generation,payload}]=collabWrites.entries().next().value;
+   collabWrites.delete(target);
+   if(!collabContext(target,generation))continue;
+   try{
+    payload.revision=target.collabRevision||0;
+    const result=await rpc('collabSave',payload);
+    if(!collabContext(target,generation)||!result)continue;
+    if(Number.isFinite(result.revision))target.collabRevision=result.revision;
+    target.collabUpdatedBy=result.updatedBy||env.user;target.collabUpdatedAt=result.updatedAt||now();
+    target.collabQueued=!!result.queued;target.collabError=result.error||''
+   }catch(e){if(collabContext(target,generation))target.collabError=e.message}
+  }
+ }finally{collabBusy=false}
 }
 function applyCollab(remote){
  if(!remote||!remote.revision)return false;const p=proj();if(!p||p.demo)return false;
@@ -167,11 +191,23 @@ function applyCollab(remote){
  p.collabRevision=rev;p.collabUpdatedBy=remote.updatedBy||'';p.collabUpdatedAt=remote.updatedAt||'';p.collabQueued=!!remote.queued;p.collabError=remote.error||'';saved=JSON.stringify(db);return true;
 }
 async function syncCollabRead(){
- if(!collabEnabled())return false;try{const remote=await rpc('collabRead',{project:collabKey(proj())});const changed=applyCollab(remote);if(changed&&page==='tasks')render();return changed}catch(e){const p=proj();if(p)p.collabError=e.message;return false}
+ if(!collabEnabled())return false;
+ const p=proj(),generation=nasView.generation,key=collabKey(p);
+ try{
+  const remote=await rpc('collabRead',{project:key});
+  if(!collabContext(p,generation)||proj()!==p||remote?.projectId!==key||saving)return false;
+  const changed=applyCollab(remote);
+  if(changed&&page==='tasks'&&!$('dialog').open)render();
+  return changed
+ }catch(e){if(collabContext(p,generation))p.collabError=e.message;return false}
 }
 async function collabTick(){
  if(!collabEnabled()||collabBusy||Date.now()-collabLast<25000)return;collabLast=Date.now();
- try{await rpc('collabFlush',{project:collabKey(proj())});await syncCollabRead()}catch(e){const p=proj();if(p)p.collabError=e.message}
+ const p=proj(),generation=nasView.generation;
+ try{
+  await rpc('collabFlush',{project:collabKey(p)});
+  if(collabContext(p,generation)&&proj()===p)await syncCollabRead()
+ }catch(e){if(collabContext(p,generation))p.collabError=e.message}
 }
 window.taskVersions=()=>proj().commits.slice().reverse().map(c=>({id:c.id,title:c.title}));
 window.openTaskVersion=id=>{if(byId(id))run(()=>action('show',id))};
@@ -191,7 +227,7 @@ function skin(s){
  for(const [k,v] of Object.entries({blue:hex,on:lum(hex)>146?'#10243b':'white',fs:s.font+'px',panel:s.background,rh:({compact:63,standard:76,relaxed:86}[s.density])+'px'}))r.style.setProperty('--'+k,v);
 }
 async function preferences(){skin(db.skin);await rpc('prefs',{tray:db.tray?'yes':'no',interval:db.interval})}
-function resetView(){page='tree';filter=focusFile=query='';bookmarkOnly=false;selected=work().head;lastTime=err=''}
+function resetView(){page='tree';filter=focusFile=query='';bookmarkOnly=false;selected=proj()?work().head:'';lastTime=err=''}
 const sections={tree:'版本历史',file:'项目文件',meeting:'设计评审',check:'审核与发布',tasks:'任务大厅',nas:'NAS 共享',sw:'SW 保存保护',modules:'扩展模块',demo:'操作演练'};
 function branchWorkStatus(p,b,lookup=new Map(p.commits.map(c=>[c.id,c]))){
  const pending=p.reviews.filter(r=>r.status==='待审核'&&lookup.get(r.ref)?.b===b.id).length;
@@ -222,16 +258,19 @@ function shortcutModal(){
 }
 function chromeUI(){
  const p=proj();
+ for(const item of document.querySelectorAll('#rail .navtitle,#rail [data-act=demo],#rail [data-act=settings],#last,#refresh'))item.hidden=!p;
+ document.querySelector('[data-act=feedback]').innerHTML=icon('feedback')+'快速反馈';
+ document.querySelector('#rail [data-act=exit]').innerHTML=icon('exit');
+ accountLabel();
+ if(!p)return;
  $('switcher').innerHTML=`<button data-act="switch">${icon('box')}<div class="grow"><b class="ell">${esc(p.name)}</b><small>${p.demo?'示例项目':'本地项目'}</small></div>${icon('down')}</button>`;
  const n=p.reviews.filter(r=>r.status==='待审核').length;
  const nav=['tree','file','meeting','check','tasks','sw','nas'];if(env.modules?.length)nav.push('modules');
  $('nav').innerHTML=nav.map(k=>`<button class="${page===k?'active':''}" data-act="${k}">${icon(k==='modules'?'box':k)}${sections[k]}${k==='nas'?'<span class="badge" id="queueBadge" hidden></span>':''}${k==='check'&&n?'<span class="badge">'+n+'</span>':''}</button>`).join('');
  document.querySelector('[data-act=demo]').innerHTML=icon('demo')+'操作演练';
  document.querySelector('[data-act=demo]').classList.toggle('active',page==='demo');
- document.querySelector('[data-act=feedback]').innerHTML=icon('feedback')+'快速反馈';
  document.querySelector('[data-act=settings]').innerHTML=icon('settings')+'设置';
- document.querySelector('#rail [data-act=exit]').innerHTML=icon('exit');
- accountLabel();queueStatus();swBadge();
+ queueStatus();swBadge();
  $('crumb').innerHTML=icon('file')+`<span class="muted ell">${esc(p.name)}</span>`+icon('right')+`<b>${sections[page]}</b>`;
  if(!p.demo)$('crumb').innerHTML+=btn('git','Git 版本库','tree','small');
  else if(canMigrate())$('crumb').innerHTML+=btn('migrate','复制旧版项目','copy','small');
@@ -256,6 +295,7 @@ const topBar=(sub,actions)=>`<div class="pagehead"><div class="grow"><h1>${secti
 function render(){
  const v=++versionOfView;
  chromeUI();
+ if(!proj())return emptyWorkspace();
  const embedded=['tasks','demo'].includes(page);
  $('page').classList.toggle('embedded',embedded);
  if(embedded){
@@ -377,7 +417,7 @@ function cadPeers(entries,file,index=grouped(entries,x=>stemName(x.p))){
 const codeKey=f=>(f.code||'').trim().toUpperCase();
 function projectMatches(owner){
  if(owner.demo)return ()=>[];
- const items=db.projects.filter(p=>p!==owner&&!p.demo).flatMap(p=>(p.codes||[]).map(f=>({p,f})));
+ const items=listedProjects().filter(p=>p!==owner&&!p.demo).flatMap(p=>(p.codes||[]).map(f=>({p,f})));
  const names=grouped(items,x=>baseName(x.f.p)),codes=grouped(items,x=>codeKey(x.f));
  return file=>[...new Set([...(names.get(baseName(file.p))||[]),...(codes.get(codeKey(file))||[])].map(x=>x.p))];
 }
@@ -419,7 +459,8 @@ async function filesPage(v){
  if(v!==versionOfView)return;
  const codes=new Map(p.codes.map(x=>[fileKey(x.p),x]));
  codeFiles=entries.map(f=>({...codes.get(fileKey(f.p)),...f}));
- const matchProject=projectMatches(p),stems=grouped(codeFiles,x=>stemName(x.p));
+ const stems=grouped(codeFiles,x=>stemName(x.p));
+ let matchProject=projectMatches(p);
  const draw=()=>{
   const q=$('findFile').value.trim().toLowerCase(),kind=$('fileTypeFilter').value;
   let visible=0,bytes=0;
@@ -433,6 +474,12 @@ async function filesPage(v){
   if(!visible)$('fileRows').innerHTML=empty('没有符合条件的文件')+'<div class="empty">'+btn('clearFiles','清除筛选','close')+'</div>';
   $('fileRows').scrollTop=0;
  };
+ $('fileRows').addEventListener('projectsChanged',()=>{
+  const scroll=$('fileRows').scrollTop;
+  matchProject=projectMatches(p);
+  draw();
+  $('fileRows').scrollTop=scroll
+ });
  $('findFile').oninput=draw;$('fileTypeFilter').onchange=draw;draw()
 }
 function reviewPage(){
@@ -482,10 +529,7 @@ async function scan(background){
   if(autoRule()&&!nasView.sending&&!nasView.checking)await run(()=>queueCall('nasQueue'));
   toast('工作分支已保存小版本 '+c.id);
  }catch(e){err=e.message;if(!background)warn(e)}
- finally{watching=false;if(db)updateStatus()}
-}
-function projectPicker(){
- modal('切换项目',db.projects.map(p=>`<button class="option ${p===proj()?'chosen':''}" data-act="choose" data-id="${esc(p.id)}"><div class="grow"><b>${esc(p.name)}</b><small>${p.demo?'示例项目':esc(p.branches[1].path)}</small></div>${icon(p===proj()?'ok':'right')}</button>`).join(''),(canMigrate()?btn('migrate','复制旧版项目','copy'):'')+btn('import','导入本地项目','file','primary'))
+ finally{watching=false;if(proj())updateStatus()}
 }
 let picking=null,actionId='',draft=null;
 async function pick(fixture=''){
@@ -493,12 +537,16 @@ async function pick(fixture=''){
  if(!env.gitVersion)throw Error('请先将 Git for Windows 安装到标准目录，重启后再导入项目。');
  const a=await rpc('pick',env.test?{fixture}:{});if(!a)return;
  const exists=db.projects.find(p=>p.branches.some(b=>b.token===a.token));
+ if(exists&&projectRemoved(exists.id)){removedProjectList(exists.id);return}
  if(exists){await activate(exists.id);toast('已打开登记该目录的项目。');return}
  picking=a;
  modal('导入本地项目',field('项目名称',`<input type="text" id="title" maxlength="60" value="${esc(a.name)}">`)+`<div class="note">${esc(a.path)}</div><p class="hint">递归记录零件、装配体和工程图，原文件保持原位。库中会保存文件副本，文件夹之外的引用不会跟随。请先确认项目目录完整。</p><label class="row"><input type="checkbox" id="auto" checked>每 ${db.interval} 秒检查当前工作分支，变化时保存</label>`,confirmButtons('importOK','建立初始版本'))
 }
 function required(id='title'){const s=$(id).value.trim();if(!s)throw Error('请填写必填内容。');return s}
-async function activate(id){db.current=id;await persist();closeModal();resetView();render()}
+async function activate(id){
+ if(!listedProjects().some(p=>p.id===id))throw Error('请先从「已移除」恢复项目。');
+ db.current=id;await persist({localOnly:true});closeModal();resetView();render()
+}
 async function importOK(){
  const name=required(),auto=$('auto').checked,a=picking;
  closeModal();
@@ -652,6 +700,31 @@ async function action(a,id){
  if(a==='signIn'||a==='browserLogin')return loginGitHub(a==='browserLogin');
  if(!db||document.body.classList.contains('locked'))return;
  if(a==='account'||a==='signOut'||a.startsWith('feedback'))return communityAction(a,id);
+ switch(a){
+ case 'cancel':return closeModal();
+ case 'switch':return projectPicker();
+ case 'choose':return activate(id);
+ case 'import':return pick();
+ case 'importOK':return importOK();
+ case 'migrate':return modal('从 0.1 复制本机项目','<p>复制所有实际项目的历史、文件存档、任务和编码，并在新版中建立独立 Git 仓库。旧版数据和设计文件保持原样。</p><div class="note">存档会额外占用本机空间。工作目录仍指向原位置，新版暂时关闭自动检查。复制过程请保持旧库不变。</div><small>仅在新版尚未导入实际项目时提供此操作，示例数据与界面设置不会复制。</small>',confirmButtons('migrateOK','复制项目并建立 Git 历史'));
+ case 'migrateOK':{
+  if(!canMigrate())throw Error('当前库已有本机项目。');
+  closeModal();
+  return wait('正在复制存档、校验文件并重建 Git 历史…',async()=>{
+   const old=JSON.parse(await rpc('legacy'));
+   const real=old.projects.filter(x=>!x.demo);
+   if(!real.length)throw Error('旧版尚未导入实际项目。');
+   for(const x of real){x.auto=false;db.projects.push(x)}
+   await activate(real.find(x=>x.id===old.current)?.id||real[0].id);
+   toast('已复制 '+real.length+' 个项目，当前使用手动检查。')
+  })
+ }
+ case 'projectBack':return projectPicker(id);
+ case 'projectBin':return removedProjectList();
+ case 'projectRemove':return confirmProjectRemoval(db.projects.find(p=>p.id===id));
+ case 'projectRestore':case 'projectRemoveOK':return updateProjectList(db.projects.find(p=>p.id===id),a==='projectRestore')
+ }
+ if(!proj())return;
  const p=proj(),c=current(),m=branch('main');
  if(Object.hasOwn(sections,a)){closeModal();if(a==='meeting')chooseMeeting();if(a==='tree'){query=filter=focusFile='';bookmarkOnly=false}page=a;render();return}
  if(a.startsWith('meeting'))return meetingAction(a,id);
@@ -659,7 +732,6 @@ async function action(a,id){
  if(['approve','approveOK','release','releaseOK','reject','rejectOK'].includes(a))requireOwner(p);
  if(a.startsWith('nas')||(page==='nas'&&a==='refresh'))return nasAction(a,id);
  switch(a){
- case 'cancel':closeModal();break;
  case 'settings':settings();break;
  case 'shortcuts':shortcutModal();break;
  case 'engineering':engineeringModal();break;
@@ -677,19 +749,6 @@ async function action(a,id){
  }
  case 'githubPush':{
   const p=proj();await rpc('githubSet',{project:p.id,remote:$('githubRemote').value});closeModal();await wait('正在推送 GitHub 分支和标签…',()=>rpc('githubPush',{project:p.id}));toast('GitHub 分支和正式版标签已同步。');break;
- }
- case 'migrate':modal('从 0.1 复制本机项目','<p>复制所有实际项目的历史、文件存档、任务和编码，并在新版中建立独立 Git 仓库。旧版数据和设计文件保持原样。</p><div class="note">存档会额外占用本机空间。工作目录仍指向原位置，新版暂时关闭自动检查。复制过程请保持旧库不变。</div><small>仅在新版尚未导入实际项目时提供此操作，示例数据与界面设置不会复制。</small>',confirmButtons('migrateOK','复制项目并建立 Git 历史'));break;
- case 'migrateOK':{
-  if(!canMigrate())throw Error('当前库已有本机项目。');
-  closeModal();
-  await wait('正在复制存档、校验文件并重建 Git 历史…',async()=>{
-   const old=JSON.parse(await rpc('legacy'));
-   const real=old.projects.filter(x=>!x.demo);
-   if(!real.length)throw Error('旧版尚未导入实际项目。');
-   for(const x of real){x.auto=false;db.projects.push(x)}
-   await activate(real.find(x=>x.id===old.current)?.id||real[0].id);
-   toast('已复制 '+real.length+' 个项目，当前使用手动检查。')
-  });break
  }
  case 'switchWork':modal('切换工作分支','<p class="hint">切换后将检查所选分支的工作目录。其他目录保持原样，主线通过审核更新。</p>'+p.branches.slice(1).map(b=>{const s=branchWorkStatus(p,b);return `<button data-act="activateWork" data-id="${esc(b.id)}" class="option ${b.id===p.work?'chosen':''}"><div class="grow"><b>${esc(b.name)}　·　${esc(b.head)}</b><small>${esc(b.path||'示例分支')}　·　${s.count} 个本地版本</small><small>${s.stale?'主线已更新':'基于当前主线'}${s.pending?' · 待审核 '+s.pending+' 项':''}${s.autos?' · 待整理 '+s.autos+' 个':''}</small></div>${icon(b.id===p.work?'ok':'right')}</button>`}).join(''),btn('cancel','取消'));break;
  case 'activateWork':p.work=id;await persist();closeModal();resetView();render();break;
@@ -711,10 +770,6 @@ async function action(a,id){
  case 'moduleOpen':await openModule(id);break;
  case 'folder':await rpc('openDir',{token:branch(id).token});break;
  case 'refresh':await scan(false);break;
- case 'switch':projectPicker();break;
- case 'choose':await activate(id);break;
- case 'import':await pick();break;
- case 'importOK':await importOK();break;
  case 'commit':await beginCommit();break;
  case 'sendCommit':case 'onlyCommit':await commitOK(a==='sendCommit');break;
  case 'node':selected=id;graph();break;
@@ -795,7 +850,7 @@ async function action(a,id){
 }
 document.addEventListener('click',e=>{const b=e.target.closest('button[data-act]');if(b&&!b.disabled)run(()=>action(b.dataset.act,b.dataset.id))});
 document.addEventListener('keydown',e=>{
- if(!db||document.body.classList.contains('locked'))return;
+ if(!proj()||document.body.classList.contains('locked'))return;
  const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();
  if(e.defaultPrevented||e.isComposing||e.altKey)return;
  if($('dialog').open||busy||saving||e.target.closest?.('input,textarea,select,[contenteditable]')){
@@ -813,8 +868,8 @@ async function enterWorkspace(){
  if(!saved)await persist();
  await preferences();resetView();
  await run(()=>queueCall('nasQueue'));
- if(!proj().demo){try{await loadLog(proj())}catch(e){err=e.message;warn(e)}}
- if(!proj().demo)await syncCollabRead();
+ if(proj()&&!proj().demo){try{await loadLog(proj())}catch(e){err=e.message;warn(e)}}
+ if(collabEnabled())await syncCollabRead();
  render();document.body.classList.remove('locked');$('gate').replaceChildren();
  beginFeedbackSync()
 }

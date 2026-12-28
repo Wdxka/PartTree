@@ -232,7 +232,7 @@ namespace PartTree {
                 var html = Program.Text("index.html")
                     .Replace("__APP_VERSION__",FeedbackStore.Version)
                     .Replace("/*styles*/",Program.Text("ui.css"))
-                    .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("nas.js")+"\n"+Program.Text("engineering.js")+"\n"+Program.Text("solidworks.js"))
+                    .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("projects.js")+"\n"+Program.Text("nas.js")+"\n"+Program.Text("engineering.js")+"\n"+Program.Text("solidworks.js"))
                     .Replace("/*testing*/",Program.Testing ? Program.Text("checks.js") : "")
                     .Replace("__TASKS__",Convert.ToBase64String(Program.Resource("Tasks.html")))
                     .Replace("__DEMO__",Convert.ToBase64String(Program.Resource("Demo.html")));
@@ -514,11 +514,14 @@ namespace PartTree {
                 if (Program.Testing) {
                     var other=Str(msg,"fixture")=="peer";
                     path = Path.Combine(Program.Home,other?"关联测试项目":Str(msg,"fixture")=="receiver"?"接收方项目":"fixture");
-                    Directory.CreateDirectory(Path.Combine(path,"零件"));
-                    File.WriteAllText(Path.Combine(path,"测试.SLDASM"),"test assembly");
-                    File.WriteAllText(Path.Combine(path,@"零件\上壳.SLDPRT"),"test part");
-                    File.WriteAllText(Path.Combine(path,"~$测试.SLDASM"),"lock");
-                    if(other)File.WriteAllText(Path.Combine(path,"独立件.SLDPRT"),"other part");
+                    // Picking a previously registered folder must preserve later edits.
+                    if(!Directory.Exists(path)) {
+                        Directory.CreateDirectory(Path.Combine(path,"零件"));
+                        File.WriteAllText(Path.Combine(path,"测试.SLDASM"),"test assembly");
+                        File.WriteAllText(Path.Combine(path,@"零件\上壳.SLDPRT"),"test part");
+                        File.WriteAllText(Path.Combine(path,"~$测试.SLDASM"),"lock");
+                        if(other)File.WriteAllText(Path.Combine(path,"独立件.SLDPRT"),"other part");
+                    }
                 } else path=Pick(true);
                 if (path==null) return null;
                 if(swChecking||swWorker.Writing)throw new IOException("请等待当前 SW 操作完成。");
@@ -612,6 +615,25 @@ namespace PartTree {
                     return true;
                 }
                 if (cmd=="narrow") { ClientSize=new Size(960,650); return true; }
+                // Exercise WebView2 hit testing and native gesture sequencing in the
+                // isolated self-test only. No system cursor or foreground window input.
+                if (cmd=="pickerGesture") {
+                    var view=web.CoreWebView2;
+                    int x=Number(msg,"x",-1),y=Number(msg,"y",-1);
+                    string gesture=Str(msg,"gesture");
+                    if(x<0||y<0)throw new InvalidDataException();
+                    if(gesture=="hold") {
+                        await view.CallDevToolsProtocolMethodAsync("Input.dispatchTouchEvent",
+                            Store.Json().Serialize(new {type="touchStart",touchPoints=new[]{new {x,y,id=1}}}));
+                        await Task.Delay(800);
+                        await view.CallDevToolsProtocolMethodAsync("Input.dispatchTouchEvent","{\"type\":\"touchEnd\",\"touchPoints\":[]}");
+                    } else if(gesture=="left"||gesture=="right") {
+                        foreach(var type in new[]{"mousePressed","mouseReleased"})
+                            await view.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
+                                Store.Json().Serialize(new {type,x,y,button=gesture,clickCount=1}));
+                    } else throw new InvalidDataException();
+                    return true;
+                }
                 if (cmd=="screen") {
                     string name = Str(msg,"name");
                     if (!System.Text.RegularExpressions.Regex.IsMatch(name,"^[a-z0-9-]+$")) throw new InvalidDataException();

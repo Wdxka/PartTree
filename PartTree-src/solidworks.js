@@ -18,7 +18,7 @@ function swStatus(){
 function receiveSw(result){
  if(!db||document.body.classList.contains('locked'))return;
  swView=result;swBadge();
- if(page==='sw'){swPage();swStatus()}
+ if(page==='sw'&&proj()){swPage();swStatus()}
  else if(result.warn)toast(result.status)
 }
 function swRecoveryText(r){

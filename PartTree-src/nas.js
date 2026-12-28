@@ -4,14 +4,15 @@ const nasView={queue:emptyQueue(),queueError:'',sending:'',checking:false,loadin
 const nasName=()=>{const p=String(env.nas||'').replace(/[\\/]+$/,'');const a=p.split(/[\\/]/);return a.at(-1)||'NAS 共享'};
 const nasSyncState=()=>!env.nas?['未配置','amber']:nasView.sending?['正在上传','gray']:nasView.loading?['正在读取','gray']:nasView.error?[nasView.last?'离线缓存':'无法连接','amber']:nasView.last?['已连接','good']:['等待读取','gray'];
 const onThisNas=item=>!!item&&item.root.toLowerCase()===env.nas.toLowerCase();
+const readyToSend=item=>onThisNas(item)&&!projectRemoved(item.project);
 const autoRule=()=>nasView.queue.rules.find(r=>r.project===proj().id);
 function queueStatus(){
- const n=nasView,items=n.queue.items,paused=items.filter(x=>!onThisNas(x)).length,failed=items.filter(x=>onThisNas(x)&&x.error).length;
+ const n=nasView,items=n.queue.items,paused=items.filter(x=>!readyToSend(x)).length,failed=items.filter(x=>readyToSend(x)&&x.error).length;
  const badge=$('queueBadge');
  if(badge){badge.hidden=!items.length&&!n.queueError;badge.textContent=n.queueError?'!':String(items.length);badge.title=n.queueError||items.length+' 个待传版本'}
- if(page!=='nas'||!$('queueLine'))return;
+ if(page!=='nas'||!proj()||!$('queueLine'))return;
  const rule=autoRule();
- const info=n.queueError||[n.sending?'正在发送 '+(items.find(i=>i.id===n.sending)?.version||''):'待传 '+items.length+' 项',failed?failed+' 项待重试':'',paused?paused+' 项因地址变更暂停':''].filter(Boolean).join(' · ');
+ const info=n.queueError||[n.sending?'正在发送 '+(items.find(i=>i.id===n.sending)?.version||''):'待传 '+items.length+' 项',failed?failed+' 项待重试':'',paused?paused+' 项已暂停':''].filter(Boolean).join(' · ');
  $('queueLine').innerHTML=`<span class="grow ell" title="${esc(info)}">${esc(info)}</span>`+
   (proj().demo?'':btn('nasAuto',!rule?'开启小版本自动共享':onThisNas(rule)?'自动共享已开启':'自动共享已暂停','settings','small'))+
   btn('nasPending','查看队列','right','small');
@@ -38,16 +39,17 @@ async function queueCall(cmd,data={}){
 function pendingDialog(){
  const n=nasView;
  const items=n.queue.items.map(i=>{
-  const active=onThisNas(i),sending=n.sending===i.id,canEdit=!n.sending&&!n.checking&&!n.loading;
-  return `<div class="note stack"><div class="row wrap"><b>${esc(i.name)} · ${esc(i.version)}</b>${tag(sending?'上传中':!active?'地址变更，暂停':i.error?'待重试':'等待发送',!active||i.error?'amber':'gray')}</div>
+  const active=readyToSend(i),sending=n.sending===i.id,canEdit=!n.sending&&!n.checking&&!n.loading;
+  return `<div class="note stack"><div class="row wrap"><b>${esc(i.name)} · ${esc(i.version)}</b>${tag(sending?'上传中':projectRemoved(i.project)?'项目已移除，暂停':!active?'地址变更，暂停':i.error?'待重试':'等待发送',!active||i.error?'amber':'gray')}</div>
   <span>${esc(i.title)}</span><small>${esc(i.root)}<br>Git ${esc(i.oid.slice(0,12))} · ${esc(fmt(i.added))}</small>
   ${i.error?'<span class="error">上次失败　'+esc(i.error)+'</span>':''}
   ${canEdit?'<div class="row">'+(active?btn('nasRetry','立即重试','refresh','small',i.id):'')+btn('nasDrop','取消待传','','small danger',i.id)+'</div>':''}</div>`
  }).join('');
- modal('NAS 待传队列',`<p class="hint">只向确认过的地址发送。切回相应地址后自动恢复，每个刷新周期尝试一个版本。取消待传会保留本地版本及已共享文件。</p>${n.queueError?'<p class="error">'+esc(n.queueError)+'</p>':''}${items||empty('没有待传版本')}`,btn('nasRecheck','重新读取','refresh')+btn('cancel','完成','','primary'))
+ modal('NAS 待传队列',`<p class="hint">只向确认过的地址发送。恢复项目并切回相应地址后继续，每个刷新周期尝试一个版本。取消待传会保留本地版本及已共享文件。</p>${n.queueError?'<p class="error">'+esc(n.queueError)+'</p>':''}${items||empty('没有待传版本')}`,btn('nasRecheck','重新读取','refresh')+btn('cancel','完成','','primary'))
 }
 async function uploadItem(item){
  const n=nasView;
+ if(projectRemoved(item?.project))throw Error('请先从「已移除」恢复项目。');
  if(!onThisNas(item))throw Error('当前地址与待传目标不一致。');
  const pending=queueCall('nasUpload',{item:item.id});nasList();
  const result=await pending,failed=result.items.find(x=>x.id===item.id);
@@ -60,10 +62,10 @@ async function serviceNas(timed=true){
  const n=nasView;
  if(!env?.nas||n.loading||n.sending||n.checking)return;
  if(n.queueError||n.queue.rules.length)await queueCall('nasQueue');
- const item=n.queue.items.find(onThisNas);
+ const item=n.queue.items.find(readyToSend);
  if(page!=='nas'&&!item)return;
  await reloadNas(timed);
- if(item&&!n.error&&onThisNas(item)&&!$('dialog').open&&!n.sending&&n.queue.items.some(i=>i.id===item.id))await uploadItem(item)
+ if(item&&!n.error&&readyToSend(item)&&!$('dialog').open&&!n.sending&&n.queue.items.some(i=>i.id===item.id))await uploadItem(item)
 }
 function nasStatus(){
  const n=nasView;
@@ -76,7 +78,7 @@ function nasStatus(){
  queueStatus()
 }
 function nasList(){
- if(page!=='nas'||!$('nasRows'))return;
+ if(page!=='nas'||!proj()||!$('nasRows'))return;
  const n=nasView,q=n.query.toLowerCase().trim();
  const rows=n.rows.filter(({record:r})=>[r.project,r.version,r.branch,r.title,r.author,r.oid].join(' ').toLowerCase().includes(q));
  $('nasCount').textContent=n.error&&!n.last?'共享列表不可用':rows.length+(n.error?' 个缓存版本':' 个共享版本');

@@ -2,7 +2,9 @@
 
 面向小型机械设计团队的 Windows 桌面版本管理工具。PartTree 在本机保存 SolidWorks 零件、装配体和工程图的内容快照，用 Git 记录版本关系，通过普通 Windows 共享目录传递工程文件。NAS 只存储文件，无需常驻服务。
 
-**0.7.0 测试版** · [使用说明](PartTree-NAS-试用说明.md) · [20 轮机械工程改进记录](PartTree-20轮工程优化记录.md) · [扩展模块](PartTree-模块扩展说明.md) · [皮肤方案](皮肤方案/)
+**0.7.1 测试版** · [使用说明](PartTree-NAS-试用说明.md) · [20 轮机械工程改进记录](PartTree-20轮工程优化记录.md) · [扩展模块](PartTree-模块扩展说明.md) · [皮肤方案](皮肤方案/)
+
+在「切换项目」中右键、长按项目或点击行尾的「···」，确认后可从当前账号的本机列表移除项目。原图、Git 版本、任务和 NAS 文件都会保留。要继续工作，打开「已移除」并选择「恢复并打开」。
 
 ## 解决多人改同一零件的问题
 
@@ -33,7 +35,7 @@ Windows x64 需要 .NET Framework 4.8、Microsoft Edge WebView2 Runtime 和带 G
 git clone https://github.com/Wdxka/PartTree.git
 Set-Location PartTree
 .\PartTree-src\build.ps1 -Release
-.\PartTree-NAS-0.7.0.exe
+.\PartTree-NAS-0.7.1.exe
 ```
 
 首次构建会从 NuGet 下载指定版本的 WebView2 SDK 并核对 SHA-256。EXE 已嵌入界面与 SDK 组件，目标电脑仍需上述运行环境。第三方许可见「设置 → 组件许可」。
@@ -60,8 +62,9 @@ Set-Location PartTree
 - NAS 版本可包含完整 CAD 文件、相对路径、署名与版本说明。客户端不会自动覆盖其他人的工作区。
 - Git 记录包含相对文件名、大小和校验值，不把 CAD 文件推送到软件源码仓库。请独立备份工作目录和完整本机存档。
 - [快速反馈](https://github.com/Wdxka/PartTree/issues) 会在确认后用当前账号公开提交 Issue。请勿写入内部资料。
+
 ## 多人任务与审核同步
 
-0.7.0 在 NAS 的 `PartTree-v1/collaboration` 下保存任务和审核协作状态。客户端每 30 秒读取一次，也可手动刷新。任务、负责人、截止时间、审核状态和操作人都会绑定到项目及当前主线提交。断网时写入本机协作队列，联网后按修订号补传。多人同时修改时会提示先刷新，不会静默覆盖。
+自 0.7.0 起，PartTree 在 NAS 的 `PartTree-v1/collaboration` 下保存任务和审核协作状态。客户端每 30 秒读取一次，也可手动刷新。任务、负责人、截止时间、审核状态和操作人都会绑定到项目及当前主线提交。断网时写入本机协作队列，联网后按修订号补传。多人同时修改时会提示先刷新，不会静默覆盖。
 
 CAD 文件仍由版本对象和 NAS 共享目录管理，协作状态单独存放。负责人权限继续由项目负责人和当前 GitHub 登录账号控制。

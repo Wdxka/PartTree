@@ -88,6 +88,32 @@ dialog .body>*{flex-shrink:0}
 dialog #formerr:not(:empty){padding:10px 21px;max-height:16vh;overflow:auto;overflow-wrap:anywhere;background:var(--sub)}
 dialog:has(#mode),dialog:has(.engineering-template){width:min(600px,91vw)}
 dialog .dhead .icon-btn{padding:4px}
+/* Local project picker */
+.project-row{display:flex;align-items:center;gap:6px;padding-right:11px;border:1px solid var(--line);border-radius:9px;min-width:0;touch-action:pan-y;user-select:none}
+.project-row.chosen{border-color:var(--blue);background:var(--pale)}
+.project-row:not(.chosen):hover{background:var(--sub);border-color:color-mix(in srgb,var(--blue) 40%,var(--line))}
+button.project-choose{flex:1;min-width:0;background:transparent;border:0;padding:13px;text-align:left;white-space:normal;gap:10px}
+button.project-choose .tag{flex:none}
+.project-text{display:block;overflow-wrap:anywhere}
+.project-text b,.project-text small{display:block}
+.project-text b{font-weight:600;color:var(--ink)}
+.project-text small{margin-top:3px;line-height:1.45}
+.project-row.chosen .project-text b,.project-choose:hover b{color:var(--blue)}
+button.project-more{width:36px;height:36px;flex:none;color:var(--muted);border-radius:7px;padding:0}
+button.project-more:hover,button.project-more:focus-visible{color:var(--blue);border-color:var(--line);background:var(--paper)}
+button.project-more .icon{width:21px;height:21px}
+.project-tip{line-height:1.6}
+.project-row.restored{padding:12px 13px;gap:14px}
+.project-row.restored button{flex:none}
+.project-summary .icon{width:21px;height:21px;color:var(--blue)}
+.project-summary .project-text b{font-size:1.08em}
+.project-summary~p{overflow-wrap:anywhere}
+button.remove-confirm{background:#b62e40;color:white;border-color:transparent}
+button.remove-confirm:hover{background:#a12335;color:white}
+.empty-workspace{display:flex;flex:1;min-height:260px;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center}
+.empty-workspace .row{margin-top:9px;justify-content:center}
+.empty-symbol{border-radius:16px;background:var(--pale);color:var(--blue);padding:16px;margin-bottom:5px}
+.empty-symbol .icon{width:36px;height:36px;stroke-width:1.45}
 .pagehead .branchName{max-width:15em;overflow:hidden;vertical-align:middle;text-overflow:ellipsis;display:inline-block}
 .pagehead .branchName .icon{margin-right:5px}
 .detail .dhead{flex:none;gap:5px;padding:10px 14px;height:54px}
