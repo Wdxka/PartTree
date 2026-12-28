@@ -246,19 +246,25 @@ namespace PartTree {
                     .Replace("/*preview*/",Program.Text("sw-preview.bridge.js"))
                     .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("projects.js")+"\n"+Program.Text("remotes.js")+"\n"+Program.Text("nas.js")+"\n"+Program.Text("engineering.js")+"\n"+Program.Text("solidworks.js"))
                     .Replace("/*testing*/",Program.Testing ? Program.Text("checks.js") : "")
+                    .Replace("__WORKFLOW__",Convert.ToBase64String(Program.Resource("Workflow.svg")))
                     .Replace("__TASKS__",Convert.ToBase64String(Program.Resource("Tasks.html")))
                     .Replace("__DEMO__",Convert.ToBase64String(Program.Resource("Demo.html")));
                 c.NavigateToString(html);
             } catch(Exception ex) { Fail(ex); }
         }
         void Fail(Exception ex) { exiting=true; Program.Fatal(ex); Close(); }
-        string Pick(bool source,bool delivery=false) {
-            using(var d = new FolderBrowserDialog()) {
-                d.Description = delivery ? "选择工作目录以外的本地文件夹。PartTree 将创建新的工程交付 ZIP 文件。" :
-                    source ? "选择本地项目工作目录（递归读取 SLDPRT、SLDASM、SLDDRW，保留原文件）" : "选择工作目录之外的父目录。PartTree 会新建文件夹，保留目录结构并校验副本。";
-                d.ShowNewFolderButton=!source;
-                return d.ShowDialog(this)==DialogResult.OK ? d.SelectedPath : null;
-            }
+        bool pickerOpen;
+        readonly Dictionary<ExplorerPicker.Purpose,string> locations=new Dictionary<ExplorerPicker.Purpose,string>();
+        async Task<string> Pick(ExplorerPicker.Purpose purpose,string hint=null) {
+            if(pickerOpen)throw new IOException("请先完成当前文件选择。");
+            pickerOpen=true;
+            try {
+                string last;
+                if(String.IsNullOrWhiteSpace(hint)&&locations.TryGetValue(purpose,out last))hint=last;
+                var path=await ExplorerPicker.Pick(this,purpose,hint);
+                if(path!=null)locations[purpose]=purpose==ExplorerPicker.Purpose.Cad?Path.GetDirectoryName(path):path;
+                return path;
+            } finally {pickerOpen=false;}
         }
         async Task<object> Disk(Func<object> action) {
             if(swChecking||swWorker.Writing)throw new IOException("正在核对 SW 操作，请稍后重试。");
@@ -293,13 +299,6 @@ namespace PartTree {
             int expected=Number(msg,"generation",nasGeneration);
             if(expected!=nasGeneration)throw new IOException("NAS 地址已变更，请重新操作。");
         }
-        string PickNas() {
-            using(var d = new FolderBrowserDialog()) {
-                d.Description = "选择 NAS 共享根目录。PartTree 会在此目录下使用 PartTree-v1 文件夹。";
-                d.ShowNewFolderButton = false;
-                return d.ShowDialog(this)==DialogResult.OK ? d.SelectedPath : null;
-            }
-        }
         void LoginProgress(string stage,int seconds) {
             var current=loginAttempt;
             if(current==null||!IsHandleCreated||IsDisposed)return;
@@ -314,7 +313,7 @@ namespace PartTree {
             if(cmd!="signOut"&&store!=null&&account.UserId>0)
                 throw new IOException("切换账号前请先退出当前账号。");
             cadMonitor.Dispose();
-            StopRemotes();
+            StopRemotes();locations.Clear();
             if(preview!=null){preview.Dispose();preview=null;}
             if(protection!=null){protection.Stop("");protection=null;SwChanged();}
             authenticating=true;
@@ -446,7 +445,7 @@ namespace PartTree {
                 if(String.IsNullOrEmpty(remote))throw new InvalidDataException("请先设置 GitHub 仓库地址。");
                 return await Disk(()=>gitVault.CheckRemote(project,remote));
             }
-            if(cmd=="nasPick") return Program.Testing ? null : PickNas();
+            if(cmd=="nasPick") return Program.Testing ? null : await Pick(ExplorerPicker.Purpose.Upload,Str(msg,"address"));
             if(cmd.StartsWith("nas",StringComparison.Ordinal)&&changingAddress)
                 throw new IOException("正在保存 NAS 地址，请稍后再试。");
             if(cmd=="nasSet") {
@@ -491,7 +490,7 @@ namespace PartTree {
             }
             if(cmd=="nasAdopt"||cmd=="nasTake") {
                 CheckNasGeneration(msg); var active=nas; var generation=nasGeneration;
-                var dest=Program.Testing?Path.Combine(Program.Home,"downloads"):Pick(false);
+                var dest=Program.Testing?Path.Combine(Program.Home,"downloads"):await Pick(ExplorerPicker.Purpose.Copy);
                 if(dest==null)return null;
                 if(Program.Testing)Directory.CreateDirectory(dest);
                 var sharedId=Str(msg,"sharedId");
@@ -571,7 +570,7 @@ namespace PartTree {
                         File.WriteAllText(Path.Combine(path,"~$测试.SLDASM"),"lock");
                         if(other)File.WriteAllText(Path.Combine(path,"独立件.SLDPRT"),"other part");
                     }
-                } else path=Pick(true);
+                } else path=await Pick(ExplorerPicker.Purpose.Local);
                 if (path==null) return null;
                 if(swChecking||swWorker.Writing)throw new IOException("请等待当前 SW 操作完成。");
                 var full = store.LocalFolder(path);
@@ -583,21 +582,21 @@ namespace PartTree {
             }
             if (cmd=="files") return await Disk(() => gitVault.Files(project,version,key));
             if (cmd=="delivery") {
-                var dest=Program.Testing?Path.Combine(Program.Home,"deliveries"):Pick(false,true);
+                var dest=Program.Testing?Path.Combine(Program.Home,"deliveries"):await Pick(ExplorerPicker.Purpose.Delivery);
                 if(dest==null)return null;
                 if(Program.Testing)Directory.CreateDirectory(dest);
                 int index=Number(msg,"release",-1);
                 return await Disk(()=>DeliveryPack.Create(store,gitVault,project,index,version,key,dest));
             }
             if(cmd=="resolveFiles") {
-                string dest=Program.Testing?Path.Combine(Program.Home,"copies"):Pick(false);
+                string dest=Program.Testing?Path.Combine(Program.Home,"copies"):await Pick(ExplorerPicker.Purpose.Copy);
                 if(dest==null)return null;
                 if(Program.Testing)Directory.CreateDirectory(dest);
                 return await Disk(()=>Resolution.Create(store,gitVault,project,version,Str(msg,"main"),
                     Str(msg,"ancestor"),Str(msg,"review"),Str(msg,"choices"),dest));
             }
             if (cmd=="copy") {
-                string dest = Program.Testing ? Path.Combine(Program.Home,"copies") : Pick(false);
+                string dest = Program.Testing ? Path.Combine(Program.Home,"copies") : await Pick(ExplorerPicker.Purpose.Copy);
                 if (dest==null) return null;
                 if (Program.Testing) Directory.CreateDirectory(dest);
                 return await Disk(() => {
@@ -719,7 +718,7 @@ namespace PartTree {
                 var command=Str(payload,"cmd");
                 // Read-only background polling must not suspend SW protection,
                 // sign-out or closing the window on a slow network.
-                counted=command!="remoteCheck"&&command!="remoteBrowse"&&command!="remoteBranches";
+                counted=command!="remoteCheck"&&command!="remoteBrowse"&&command!="remoteBranches"&&command!="remoteInspect";
                 if(counted)++inflight;
                 if(Program.Testing) TraceTest("command "+Str(payload,"cmd"));
                 id=payload["id"];

@@ -7,8 +7,18 @@ namespace PartTree {
         readonly string root=Path.Combine(Program.Home,"连接测试","手持终端");
         string version,manifest,oid;
         bool offline,delay;
+        internal string selection;
         public object Change(string step,Store local,string token) {
             if(!Program.Testing)throw new InvalidOperationException();
+            if(step=="pick-folder"||step=="pick-cad") {
+                var project=Path.Combine(Program.Home,"选目录","悬挂底盘");
+                foreach(string sub in new[]{"摆臂","减震组件","钣金支架","紧固件","轮毂组件","车架及总装零件","工艺与检验图纸","尺寸核对","后悬挂组件"})
+                    Directory.CreateDirectory(Path.Combine(project,sub));
+                foreach(string name in new[]{"悬挂底盘总装.SLDASM","转向节.SLDPRT","悬挂底盘总装.SLDDRW","摇臂.SLDPRT","~$转向节.SLDPRT","摆臂\\左摆臂.SLDPRT"})
+                    File.WriteAllText(Path.Combine(project,name),"sample");
+                selection=step=="pick-cad"?Path.Combine(project,"悬挂底盘总装.SLDASM"):project;
+                return selection;
+            }
             if(step=="delay"){delay=true;return true;}
             if(step=="offline"||step=="online"){offline=step=="offline";return true;}
             if(step=="edit"||step=="read") {

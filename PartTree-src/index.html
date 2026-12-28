@@ -21,14 +21,14 @@
  <div class="identity"><button id="accountBtn" data-act="account" title="GitHub 账号与退出登录"><span id="avatar"></span><span class="grow"><b id="user"></b><small id="accountState"></small></span></button><button class="icon-btn" data-act="exit" title="完全退出"></button></div>
 </aside>
 <main>
- <header><div id="crumb" class="row grow"></div><div class="row muted" id="last"></div><button class="subtle" id="refresh" data-act="refresh"></button></header>
+ <header><div id="crumb" class="row grow"></div><button type="button" id="flowHelp" class="subtle small" data-act="usageFlow" title="使用流程图 (F1)" aria-label="使用流程图 (F1)"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="8" y="2" width="8" height="6" rx="1.5"/><path d="M12 8v4H5v4m7-4h7v4"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/></svg><span>使用流程图</span></button><div class="row muted" id="last"></div><button class="subtle" id="refresh" data-act="refresh"></button></header>
  <section id="page"></section>
 </main>
 <dialog id="dialog"></dialog>
 <div id="toast" role="status" hidden></div>
 <div id="busy" hidden><div><i></i><span></span></div></div>
 <script>
-const resource = {tasks:"__TASKS__",demo:"__DEMO__"};
+const resource = {tasks:"__TASKS__",demo:"__DEMO__",workflow:"__WORKFLOW__"};
 /*app*/
 /*preview*/
 /*testing*/

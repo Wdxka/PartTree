@@ -267,8 +267,24 @@ dialog:has(.remote-panel){width:min(640px,92vw)}
 .remote-kinds button>.icon:first-child{width:23px;height:23px}
 .remote-kinds button[aria-pressed=true]{background:var(--pale);border-color:var(--blue);color:var(--blue)}
 .remote-kinds small,.remote-options small{display:block;margin-top:4px}
-.remote-address{align-items:flex-end;gap:8px}
-.remote-address button{min-height:39px}
+dialog:has(.source-path){width:min(768px,94vw)}
+.source-path,.source-summary{display:flex;flex-direction:column;gap:9px;min-width:0}
+.source-path .row{gap:8px}
+.source-path .source-browse{color:var(--blue);background:var(--pale);border-color:color-mix(in srgb,var(--blue) 35%,var(--line))}
+.source-path #remoteRoot{width:100%;resize:none;max-height:6.4em;overflow-y:auto;overflow-wrap:anywhere;word-break:break-all;font:1em/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif}
+.source-summary{background:var(--sub);border:1px solid var(--line);border-radius:9px;padding:12px 14px}
+.source-head>b{max-width:55%}
+.source-head>.icon{color:var(--blue)}
+.source-counts{font-size:.92em;color:var(--muted)}
+.source-example{font-size:.95em}
+.source-example small{flex:none}
+.source-child{min-width:0;max-width:100%;justify-content:flex-start}
+.source-child .icon{color:var(--amber)}
+.source-children.expanded{display:flex;flex-direction:column;align-items:stretch}
+.source-results{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;overflow:auto;max-height:144px}
+dialog:has(.source-summary) .remote-panel{gap:13px}
+dialog:has(.source-summary) .remote-gh{gap:8px;padding-block:12px}
+@media(max-height:760px){.source-summary{padding:10px 12px}.source-path,.source-summary{gap:7px}}
 .remote-fields{grid-template-columns:2fr 1fr}
 .remote-gh,.remote-summary,.remote-current{padding:15px 16px;background:var(--sub);border:1px solid var(--line);border-radius:9px}
 .remote-summary,.remote-current{gap:7px}
@@ -290,3 +306,14 @@ dialog:has(.remote-panel){width:min(640px,92vw)}
 @media(max-width:990px){#rail #remoteNav{font-size:13px;padding-inline:5px;gap:5px}}
 #toast button{background:transparent;border:0;padding:0 0 0 12px;color:#bddbff;text-decoration:underline;font-size:inherit}
 #toast button:hover{color:white}
+#flowHelp{flex:none;color:var(--muted)}
+#flowHelp:hover{color:var(--blue)}
+@media(max-width:1120px){#flowHelp span{display:none}}
+dialog:has(#usageMap){width:min(1100px,94vw);max-height:94vh}
+dialog:has(#usageMap) .body{padding:0;overflow:hidden}
+#usageMap{display:flex;flex-direction:column;min-height:0;flex:1}
+.guide-tabs{padding:12px 20px;flex:none}
+.guide-tabs [aria-pressed=true]{color:var(--blue);background:var(--pale);border-color:var(--blue);font-weight:600}
+#flowScroll{overflow:auto;background:#f0f5fb;padding:8px;max-height:calc(94vh - 138px)}
+#flowImage{width:100%;display:block}
+#flowScroll.zoomed #flowImage{width:145%;min-width:1240px}

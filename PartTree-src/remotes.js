@@ -70,7 +70,7 @@ async function remoteJob(p,label,manual,fn){
  if(manual){
   const panel=job.panel=$('dialog').querySelector('.remote-panel');
   if(panel){
-   job.controls=[...$('dialog').querySelectorAll('input:enabled,select:enabled,button:enabled:not([data-act=cancel])')];
+   job.controls=[...$('dialog').querySelectorAll('input:enabled,textarea:enabled,select:enabled,button:enabled:not([data-act=cancel])')];
    job.controls.forEach(b=>b.disabled=true);
    panel.setAttribute('aria-busy','true');
    $('formerr').textContent='';
@@ -113,6 +113,88 @@ async function remoteSetup(p=null){
  else if(p){const gh=await rpc('githubInfo',{project:p.id});if(remoteForm!==d||p!==proj())return;d.repo=gh.remote||''}
  remoteWizard(d)
 }
+function remoteLocationMarkup(d,share){
+ const v=d.location;
+ const entry=`<div class="source-path">
+ <div class="row between wrap"><label for="remoteRoot"><b>${share?'NAS 共享根目录':'NAS 工程文件夹'}</b></label>
+ <div class="row wrap">${env.nas?btn('remoteHome','返回已设 NAS','nas','link small'):''}${btn('remotePickCad','选 SW 文件定位','search','small')}${btn('remotePick','浏览文件夹','file','small source-browse')}</div></div>
+ <div class="row"><textarea class="grow" id="remoteRoot" rows="1" autocomplete="off" spellcheck="false" maxlength="1024" placeholder="粘贴共享路径或映射盘路径，按 Enter 查看" title="${esc(d.root)}">${esc(d.root)}</textarea>${btn('remoteInspect','查看目录','eye')}</div>`;
+ const tip=share?'选包含 PartTree-v1 的上级目录。普通工程可直接选 SW 文件定位。':'选工程根目录，或用总装文件定位。拉取范围包括整个目录及子目录。';
+ if(!v)return entry+`<small id="remotePathTip">${tip}</small></div>`;
+ const count=v.assemblies+v.parts+v.drawings;
+ const change=share&&!v.shared?btn('remoteKind','改用普通 SW 文件夹','right','link small','folder'):
+  !share&&v.shared?btn('remoteKind','改用共享项目','right','link small','share'):'';
+ const row=(v.sample?`<div class="row source-example">${fileIcon(v.sample)}<span class="ell" title="${esc(v.sample)}">${esc(v.sample)}</span><small>${v.selected?'定位文件':'本层文件'}</small></div>`:'');
+ const status=share?(v.shared?'已识别 PartTree 共享目录':'此层未找到 PartTree-v1'):(v.selected?'已定位到文件夹':'已选择工程目录');
+ const summary=`<div class="source-summary" id="sourceSummary" aria-live="polite">
+  <div class="row source-head">${icon(v.shared?'nas':'file')}<b class="ell" title="${esc(v.root)}">${esc(v.name)}</b>
+   ${tag(status,share&&!v.shared?'amber':'good')}<div class="grow"></div>
+   ${v.parent?btn('remoteUp','上一级','up','link small'):''}
+  </div>
+  ${v.adjusted?'<small>已返回 PartTree-v1 的上级目录。</small>':''}
+  ${count||!share?`<div class="row wrap source-counts"><span>本层${v.truncated?'前 500 项':''}</span>${tag('装配体 '+v.assemblies,'good')+tag('零件 '+v.parts)+tag('工程图 '+v.drawings,'amber')}<span>子文件夹 ${v.folders}${v.truncated?' 以上':''}</span></div>`:''}
+  ${row}
+  ${v.children.length?`<div class="row source-children" id="sourceChildren">
+   ${v.children.slice(0,3).map((name,i)=>`<button type="button" class="source-child small" data-act="remoteDown" data-id="${i}" title="${esc(name)}">${icon('file')}<span class="ell">${esc(name)}</span></button>`).join('')}
+   ${v.children.length>3?btn('remoteMore','更多目录','down','small link'):''}
+  </div>`:''}
+  ${v.truncated?'<small>预览仅列出前 500 项，可用「浏览文件夹」查找其余内容。</small>':''}
+  <div class="row wrap between"><small class="grow">${share?(v.shared?(d.list?'请核对下方的项目名、分支和版本。':'点「读取共享项目」选择项目与分支。'):'可进入子文件夹或切换来源。'):'将对比整个文件夹及其子目录。请确认工程引用都在范围内。'}</small>${change}</div>
+ </div>`;
+ return entry+summary+`<small hidden id="remotePathTip">${tip}</small></div>`
+}
+function remoteInvalidate(d){
+ d.location=null;d.branch=d.sourceId='';d.result=null;
+ $('sourceSummary')?.remove();$('remotePathTip').hidden=false;
+ if(d.list){
+  d.list=null;$('dialog').querySelector('.remote-list')?.remove();
+  if(d.kind==='share'){
+   $('dialog').querySelector('.actions [data-act=remoteBrowse]:not(.primary)')?.remove();
+   const b=$('dialog').querySelector('.actions .primary');b.dataset.act='remoteBrowse';b.innerHTML=icon('nas')+'读取共享项目'
+  }
+  showRemoteBranches(d)
+ }
+}
+async function inspectLocation(path,viaFile=false){
+ const d=remoteFields();
+ if(!path?.trim())throw Error('请填写路径，或点「浏览文件夹」选择工程。');
+ const v=await remoteJob(null,'查看目录',true,async job=>{
+  const data=await rpc('remoteInspect',{root:path,request:job.request});
+  if(remoteLive(job))return data
+ });
+ if(!v||remoteForm!==d)return;
+ if(v.root.toLowerCase()!==d.root.toLowerCase()||v.selected||viaFile||v.adjusted)remoteInvalidate(d);
+ d.location=v;d.root=v.root;
+ if(v.selected||viaFile)d.kind='folder';
+ if(v.adjusted)d.kind='share';
+ remoteWizard(d);
+ $('sourceSummary')?.scrollIntoView({block:'nearest'})
+}
+async function remotePickLocation(file){
+ const d=remoteFields(),input=$('remoteRoot');
+ const path=await remoteJob(null,'打开 Windows 选择窗口',true,async job=>{
+  const choice=await rpc(file?'remotePickCad':'remotePick',{root:d.root,kind:d.kind});
+  if(remoteLive(job))return choice
+ });
+ if(!path||remoteForm!==d||!input.isConnected||!$('dialog').open)return;
+ return inspectLocation(path,file)
+}
+function remoteMoreFolders(){
+ const v=remoteForm.location,area=$('sourceChildren');
+ if(!v||!area)return;
+ area.classList.add('expanded');
+ area.innerHTML='<input id="sourceFind" type="search" placeholder="搜索当前层级的子文件夹" aria-label="搜索子文件夹"><div class="source-results" id="sourceResults"></div>';
+ const find=$('sourceFind'),list=$('sourceResults');
+ const fill=()=>{
+  const term=find.value.trim().toLowerCase();
+  list.innerHTML=v.children.map((n,i)=>n.toLowerCase().includes(term)?
+    `<button class="small source-child" type="button" title="${esc(n)}" data-act="remoteDown" data-id="${i}">${icon('file')}<span class="ell">${esc(n)}</span></button>`:'').join('')||'<small>未找到匹配目录</small>'
+ };
+ find.oninput=fill;fill();find.focus()
+}
+function remotePathShortcut(){
+ return /(?:\.sld(?:asm|prt|drw)|[\\/]PartTree-v1)[\\/]?["\s]*$/i.test($('remoteRoot').value)
+}
 function remoteWizard(d){
  const share=d.kind==='share',rows=d.list?.rows||[];
  const choose=rows.findIndex(x=>x.record.projectId===d.sourceId&&x.record.branch===d.branch);
@@ -120,8 +202,8 @@ function remoteWizard(d){
  const needsList=share&&!d.list?.rows?.length;
  modal(d.p?(d.r?'更改远端来源':'绑定当前项目'):'连接远端仓库',remoteFrame(`
   ${d.p?'<div class="row">'+tag(d.p.name,'','box')+'<small>与本机 '+esc(remoteBase(d.p).id)+' 对比</small></div>':''}
-  <div class="remote-kinds">${remoteKindTab('share',d.kind,'PartTree 共享项目','选择项目和分支')}${remoteKindTab('folder',d.kind,'普通 SW 文件夹','直接跟踪目录里的图纸')}</div>
-  <div class="row remote-address"><div class="grow">${field(share?'NAS 共享根目录':'NAS 项目文件夹',`<input id="remoteRoot" type="text" spellcheck="false" placeholder="\\\\服务器\\共享目录 或 映射盘路径" value="${esc(d.root)}">`)}</div>${btn('remotePick','浏览','file')}${share&&d.list?btn('remoteBrowse','重新读取','refresh'):''}</div>
+  <div class="remote-kinds">${remoteKindTab('share',d.kind,'PartTree 共享项目','已有 PartTree-v1 共享库')}${remoteKindTab('folder',d.kind,'普通 SW 文件夹','直接存放装配体、零件和工程图')}</div>
+  ${remoteLocationMarkup(d,share)}
   ${list}
   <div class="remote-gh"><div class="row">${icon('tree')}<b>GitHub 版本清单</b>${tag('可选','gray')}<div class="grow"></div>${btn('remoteBranches','读取分支','refresh','link small')}</div>
   <div class="remote-fields">${field('CAD 项目仓库',`<input id="remoteRepo" spellcheck="false" placeholder="账号/仓库名 或 GitHub 地址" value="${esc(d.repo)}">`)}
@@ -129,15 +211,38 @@ function remoteWizard(d){
   <div id="remoteChoices" hidden></div>
   <small>读取该分支的 version.json 和 manifest.json，CAD 文件从 NAS 拉取。留空时仅对比 NAS。</small></div>
   <p class="hint">${icon('eye')} 仅查看来源，确认后才下载到本机。不会修改 NAS 或原有上传设置。</p>
- `),btn('cancel','取消')+btn(needsList?'remoteBrowse':'remoteCompare',needsList?'读取共享项目':'拉取对比',needsList?'nas':'refresh','primary'));
+ `),btn('cancel','取消')+(share&&d.list?.rows?.length?btn('remoteBrowse','重新读取','refresh'):'')+btn(needsList?'remoteBrowse':'remoteCompare',needsList?'读取共享项目':'拉取对比',needsList?'nas':'refresh','primary'));
  showRemoteBranches(d);
  $('remoteRepo').addEventListener('input',()=>{d.refs=null;showRemoteBranches(d)});
  $('remoteBranch')?.addEventListener('change',()=>showRemoteBranches(d));
  $('remoteGitBranch').addEventListener('input',()=>{if($('remoteGitChoice'))$('remoteGitChoice').value=''});
- $('remoteRoot').addEventListener('input',()=>{
-  if(d.list){d.list=null;document.querySelector('.remote-list')?.remove();
-   const b=$('dialog').querySelector('.actions .primary');b.dataset.act='remoteBrowse';b.innerHTML=icon('nas')+'读取共享项目'}
- })
+ const path=$('remoteRoot');
+ const home=$('dialog').querySelector('[data-act=remoteHome]');
+ const resizePath=()=>{
+  if(home)home.hidden=path.value.trim()===env.nas;
+  path.style.height='auto';path.style.height=(path.scrollHeight+2)+'px'
+ };
+ path.addEventListener('paste',e=>{
+  const value=e.clipboardData?.getData('text/plain')?.trim();
+  if(!value||path.disabled)return;
+  if(/[\r\n]/.test(value)||value.length>path.maxLength){
+   e.preventDefault();$('formerr').textContent=value.length>path.maxLength?'路径过长，请选用更短的共享路径。':'请一次粘贴一个文件或文件夹地址。';return
+  }
+  if(!/^"?(?:[a-z]:[\\/]|\\\\)/i.test(value))return;
+  e.preventDefault();
+  path.setRangeText(value,0,path.value.length,'end');
+  path.dispatchEvent(new Event('input',{bubbles:true}))
+ });
+ path.addEventListener('input',()=>{
+  $('formerr').textContent='';
+  if(/[\r\n]/.test(path.value))path.value=path.value.trim().replace(/[\r\n]+/g,' ');
+  path.title=path.value;remoteInvalidate(d);resizePath()
+ });
+ resizePath();
+ path.addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&!e.isComposing){e.preventDefault();if(!remoteRunning)run(()=>action('remoteInspect'))}
+ });
+ if(path.value)path.setSelectionRange(path.value.length,path.value.length)
 }
 function showRemoteBranches(d){
  const box=$('remoteChoices');box.replaceChildren();box.hidden=!d.refs;
@@ -168,6 +273,7 @@ function remoteFields(){
 async function remoteBrowse(){
  const d=remoteFields();
  if(!d.root)throw Error('请填写或选择 NAS 共享根目录。');
+ if(remotePathShortcut()&&!d.location)return inspectLocation(d.root);
  const list=await remoteJob(null,'读取共享项目',true,async job=>{
   const data=await rpc('remoteBrowse',{root:d.root});
   if(remoteLive(job))return data
@@ -186,6 +292,7 @@ function remoteSame(a,b){
 async function remoteCompare(){
  const d=remoteFields(),p=d.p;
  if(!d.root)throw Error('请填写或选择 NAS 目录。');
+ if(remotePathShortcut()&&!d.location)return inspectLocation(d.root);
  if(d.kind==='share'&&!$('remoteBranch'))return remoteBrowse();
  const result=await remoteJob(p,d.repo?'读取 GitHub 清单并核对 NAS':'读取 NAS 并对比文件',true,async job=>{
   const v=await rpc('remoteCheck',{request:job.request,source:JSON.stringify(remoteSource(d)),previous:p?remoteBase(p).key:''});
@@ -407,9 +514,17 @@ async function remoteAction(a,id){
  case 'remoteKind':{
   const d=remoteFields();d.kind=id;remoteWizard(d);return
  }
- case 'remotePick':{
-  const d=remoteFields(),path=await rpc('remotePick');if(path){d.root=path;d.list=null;remoteWizard(d)}return
+ case 'remotePick':return remotePickLocation(false);
+ case 'remotePickCad':return remotePickLocation(true);
+ case 'remoteInspect':return inspectLocation($('remoteRoot').value);
+ case 'remoteUp':return inspectLocation(remoteForm.location?.parent);
+ case 'remoteDown':{
+  const v=remoteForm.location,n=v?.children[Number(id)];
+  if(n)return inspectLocation(v.root+'\\'+n);
+  return
  }
+ case 'remoteMore':return remoteMoreFolders();
+ case 'remoteHome':return inspectLocation(env.nas);
  case 'remoteBrowse':return remoteBrowse();
  case 'remoteBranches':return remoteBranches();
  case 'remoteCompare':return remoteCompare();

@@ -91,6 +91,26 @@ namespace PartTree {
             publisher.Publish(upstream,git,p.id,"R01",original);publisher.Publish(upstream,git,peer.id,"R01",original);
             var catalog=Pack(remote.Browse(server));
             Require(catalog.Contains("\"projectId\":\"one\"")&&catalog.Contains("\"projectId\":\"two\""),"same names remain distinct by project ID");
+            var preview=LocationPreview.Read(local,Path.Combine(work,"总成.sldasm"),None);
+            Require(preview.root==work&&preview.selected=="总成.sldasm"&&!preview.shared&&preview.parts==0&&preview.assemblies==1&&preview.drawings==1&&
+                preview.children.Single()=="零件","CAD file locates its folder without scanning children or counting lock files");
+            var childPreview=LocationPreview.Read(local,Path.Combine(work,"零件"),None);
+            Require(childPreview.parent==work&&childPreview.parts==1&&childPreview.name=="零件","navigate from a nested part to the project root");
+            var found=LocationPreview.Read(local,Path.Combine(server,"PartTree-v1"),None);
+            Require(found.root==server&&found.shared&&found.adjusted,"selecting PartTree-v1 identifies its owning share");
+            Require(ExplorerPicker.ExistingFolder("\""+work+"\"")==work&&ExplorerPicker.ExistingFolder(Path.Combine(work,"总成.sldasm"))==work,"quoted paths and CAD selection are valid starting locations");
+            Require(new[]{"shell:Desktop","../",@".\inside",@"\\?\C:\",@"\\.\C:\","https://example.org/",""}.All(pth=>ExplorerPicker.ExistingFolder(pth)==null),"never forward device paths, virtual shell items or URLs");
+            Require(ExplorerPicker.ReadResult(null,unchecked((int)0x800704C7),ExplorerPicker.Purpose.Project)==null,"normal picker cancellation is not an error");
+            Reject(()=>LocationPreview.Read(local,Path.Combine(work,"note.txt"),None),"non-CAD file does not silently select an entire directory");
+            Reject(()=>LocationPreview.Read(local,Path.Combine(work,"~$总成.sldasm"),None),"reject SW lock file as locator");
+            Reject(()=>LocationPreview.Read(local,Path.Combine(server,@"PartTree-v1\objects"),None),"never browse internal object folders as SW projects");
+            Reject(()=>LocationPreview.Read(local,vault,None),"directory preview rejects local vault");
+            Reject(()=>LocationPreview.Read(local,work,new CancellationToken(true)),"cancel a folder preview");
+            var large=Folder("large-source");
+            for(int i=0;i<=LocationPreview.Limit;i++)Write(large,i+".SLDPRT","small");
+            var limited=LocationPreview.Read(local,large,None);
+            Require(limited.truncated&&limited.parts==LocationPreview.Limit,"large directory preview bounded to 500 entries");
+            Require(Contents(work)==before,"locating a project did not change any original files");
             var folder=remote.Check(source,"",false,None);
             Require(folder.key==original&&folder.ready&&folder.changed&&Changes(folder).Length==3&&folder.download==21,"ordinary folder matches the actual GitVault manifest");
             Require(Contents(work)==before&&Directory.GetFiles(Path.Combine(vault,"objects"),"*",SearchOption.AllDirectories).Length==0,"comparison creates no objects or share files");

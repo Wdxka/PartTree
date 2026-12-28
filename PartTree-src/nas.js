@@ -156,7 +156,7 @@ async function nasAction(a,id){
   $('nasAddressInput').value=env.nas;return;
  }
  if(a==='nasBrowse'){
-  const path=await rpc('nasPick');if(path&&$('nasAddressInput'))$('nasAddressInput').value=path;return;
+  const path=await rpc('nasPick',{address:$('nasAddressInput')?.value||''});if(path&&$('nasAddressInput'))$('nasAddressInput').value=path;return;
  }
  if(a==='nasAddressTest'){
   const address=$('nasAddressInput')?.value||'';

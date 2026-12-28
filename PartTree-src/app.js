@@ -1,6 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id), esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+ up:'M12 20V4m-7 7 7-7 7 7',
  cloud:'M7 18H6a5 5 0 0 1-.7-9.95A7 7 0 0 1 18.7 9a4.5 4.5 0 0 1-.2 9H17M12 11v10m-4-4 4 4 4-4',
  eye:'M2 12C4 7 8 5 12 5s8 2 10 7c-2 5-6 7-10 7S4 17 2 12Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
  more:'M5 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M17 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0',
@@ -702,6 +703,29 @@ function setSkinFields(s){
  for(const k of ['mode','accent','background','font','density'])$(k).value=s[k];skin(formSkin())
 }
 function formSkin(){return {format:'PartTree.Skin.1',mode:$('mode').value,accent:$('accent').value,background:$('background').value,font:+$('font').value,density:$('density').value}}
+function usageFlow(start){
+ const sections=['接入项目','接收更新','审核发布','全图'];
+ const boxes=[[24,160,1232,634],[24,802,1232,676],[24,1486,1232,652],[0,0,1280,2196]];
+ const alt=[
+  '本机项目可直接导入。新项目点连接远端仓库，已有项目点远端仓库。选择共享项目或普通 SW 文件夹，核对后再拉取。',
+  '默认每 30 秒检查一次。先核对差异再拉取到只读分支，创建新的工作副本后再改图。异常时等待同步再比较。',
+  '在工作副本中改图、提交并申请合并，负责人审核后合入主线。驳回生成待办，冲突人工整理。正式版单独发布后可导出交付包。'
+ ];
+ modal('使用流程图 · PartTree '+env.appVersion,
+  '<div id="usageMap"><div class="row wrap guide-tabs">'+sections.map((name,i)=>btn('flowStep',name,'','small',i)).join('')+
+  '<div class="grow"></div>'+btn('flowZoom','放大','search','small')+'</div><div id="flowScroll"><img id="flowImage" alt=""></div></div>');
+ const map=$('usageMap'),image=$('flowImage');
+ const source=new TextDecoder().decode(Uint8Array.from(atob(resource.workflow),ch=>ch.charCodeAt(0)));
+ map.selectStep=i=>{
+  if(!boxes[i])return;
+  const box=boxes[i];map.dataset.step=i;
+  for(const b of map.querySelectorAll('[data-act=flowStep]'))b.setAttribute('aria-pressed',String(+b.dataset.id===i));
+  const sheet=source.replace('width="1280" height="2196" viewBox="0 0 1280 2196"',`width="${box[2]}" height="${box[3]}" viewBox="${box.join(' ')}"`);
+  image.alt=alt[i]||alt.join(' ');image.style.aspectRatio=box[2]+'/'+box[3];
+  image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(sheet);$('flowScroll').scrollTo(0,0)
+ };
+ map.selectStep(start)
+}
 async function action(a,id){
  if(a==='cancelLogin')return cancelLogin();
  if(a==='exit'&&document.body.classList.contains('locked'))return rpc('exit');
@@ -714,6 +738,12 @@ async function action(a,id){
  if(a.startsWith('remote'))return remoteAction(a,id);
  if(a.startsWith('preview'))return previewAction(a,id);
  switch(a){
+ case 'usageFlow':return usageFlow(!proj()||proj().demo?0:page==='check'||page==='meeting'?2:proj().remote||page==='nas'?1:0);
+ case 'flowStep':return $('usageMap')?.selectStep(+id);
+ case 'flowZoom':{
+  const zoomed=$('flowScroll').classList.toggle('zoomed');
+  $('usageMap').querySelector('[data-act=flowZoom]').innerHTML=icon('search')+(zoomed?'适应宽度':'放大');return
+ }
  case 'cancel':return closeModal();
  case 'switch':return projectPicker();
  case 'choose':return activate(id);
@@ -863,6 +893,9 @@ async function action(a,id){
 }
 document.addEventListener('click',e=>{const b=e.target.closest('button[data-act]');if(b&&!b.disabled)run(()=>action(b.dataset.act,b.dataset.id))});
 document.addEventListener('keydown',e=>{
+ if(e.key==='F1'&&db&&!document.body.classList.contains('locked')&&!e.defaultPrevented&&!e.isComposing){
+  e.preventDefault();if(!$('dialog').open)run(()=>action('usageFlow'));return
+ }
  if(!proj()||document.body.classList.contains('locked'))return;
  const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();
  if(e.defaultPrevented||e.isComposing||e.altKey)return;

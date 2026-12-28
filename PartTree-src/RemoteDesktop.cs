@@ -49,13 +49,11 @@ namespace PartTree {
             var local=store;
             if(service==null)throw new IOException("请重新登录。");
             if(Program.Testing&&cmd=="remoteFixtureTest")return remoteFixture.Change(Str(msg,"step"),local,Str(msg,"token"));
-            if(cmd=="remotePick") {
-                if(Program.Testing)return null;
-                using(var d=new FolderBrowserDialog()) {
-                    d.Description="选择 NAS 共享根目录或存放 SolidWorks 文件的项目目录。PartTree 仅读取此来源。";
-                    d.ShowNewFolderButton=false;
-                    return d.ShowDialog(this)==DialogResult.OK?d.SelectedPath:null;
-                }
+            if(cmd=="remotePick"||cmd=="remotePickCad") {
+                if(Program.Testing){string selected=remoteFixture.selection;remoteFixture.selection=null;return selected;}
+                var purpose=cmd=="remotePickCad"?ExplorerPicker.Purpose.Cad:
+                    Str(msg,"kind")=="share"?ExplorerPicker.Purpose.Shared:ExplorerPicker.Purpose.Project;
+                return await Pick(purpose,Str(msg,"root"));
             }
             if(cmd=="remoteNotify") {
                 string message=Str(msg,"message");
@@ -69,7 +67,7 @@ namespace PartTree {
                 if(readingRemote!=null)readingRemote.Cancel();
                 return true;
             }
-            if(cmd!="remoteBrowse"&&cmd!="remoteBranches"&&cmd!="remoteCheck"&&cmd!="remotePull")throw new IOException("未知的远端操作。");
+            if(cmd!="remoteBrowse"&&cmd!="remoteInspect"&&cmd!="remoteBranches"&&cmd!="remoteCheck"&&cmd!="remotePull")throw new IOException("未知的远端操作。");
             if(readingRemote!=null)throw new IOException("上次远端读取仍在进行，请稍后重试。");
             var stop=readingRemote=new CancellationTokenSource();
             bool draining=false;
@@ -93,7 +91,7 @@ namespace PartTree {
                 if(cmd=="remotePull") {
                     string dest=null;
                     if(previous=="") {
-                        dest=Program.Testing?Path.Combine(Program.Home,"remote-downloads"):Pick(false);
+                        dest=Program.Testing?Path.Combine(Program.Home,"remote-downloads"):await Pick(ExplorerPicker.Purpose.Copy);
                         if(dest==null)return null;
                         if(Program.Testing)Directory.CreateDirectory(dest);
                         dest=local.OutputFolder(dest);
@@ -123,12 +121,13 @@ namespace PartTree {
                     });
                 }
                 var job=Task.Run<object>(()=>{
+                    if(cmd=="remoteInspect")return LocationPreview.Read(local,Str(msg,"root"),stop.Token);
                     if(cmd=="remoteBrowse")return service.Browse(Str(msg,"root"));
                     if(cmd=="remoteBranches")return service.Branches(Str(msg,"repo"),stop.Token);
                     var source=Store.Json().Deserialize<RemoteSources.Source>(Str(msg,"source"));
                     return service.Check(source,previous,Str(msg,"poll")=="yes",stop.Token);
                 });
-                var limit=cmd=="remoteBrowse"?30000:120000;
+                var limit=cmd=="remoteInspect"?10000:cmd=="remoteBrowse"?30000:120000;
                 if(!await InTime(job,stop.Token,heartbeat,limit)) {
                     bool cancelled=stop.IsCancellationRequested;
                     stop.Cancel();

@@ -21,6 +21,7 @@ foreach ($item in @($exe, 'PartTree-NAS-试用说明.md', 'PartTree-20轮工程�
         '皮肤方案/工程蓝.json', '皮肤方案/松石绿.json', '皮肤方案/石墨橙.json')) {
     $files[$item] = Join-Path $root $item
 }
+$files['PartTree-使用流程图.svg'] = Join-Path $PSScriptRoot 'Workflow.svg'
 $files['SW 模型预览 MOD 使用说明.md'] = Join-Path $PSScriptRoot 'mods\sw-preview\README.md'
 foreach ($item in 'LICENSE.txt','NOTICE.txt') {
     $files["WebView2/$item"] = Join-Path $PSScriptRoot "packages\webview2\$item"
@@ -31,6 +32,8 @@ PartTree $version  ·  Windows x64 测试版
 
 请先将整个 ZIP 解压到本机，退出旧版并备份工作目录和 %LOCALAPPDATA%\PartTree\LocalPreview\v2。
 运行 $exe，首次使用自己的 GitHub 账号登录。在空工作区或「切换项目」中点击「连接远端仓库」，选择 PartTree 共享项目或普通 SW 文件夹。
+按 F1 查看使用流程图，或用浏览器打开包内的 PartTree-使用流程图.svg。
+可用「选 SW 文件定位」选择总装文件，或在地址栏粘贴完整路径后按 Enter。请核对工程根目录，实际跟踪整个目录及其子目录。
 可填写机械项目自己的 GitHub 仓库并选择分支，读取版本清单。留空则只检查 NAS。图纸从 NAS 拉取。
 默认每 30 秒检查并提醒。侧栏「远端仓库」可手动对比、拉取或开启自动拉取。更新只进入独立分支，需继续设计时选择「创建工作副本」。
 「切换项目」中右键、长按或点击「···」可从本机列表移除项目，保留原图和历史。要恢复，请点「已移除」→「恢复并打开」。

@@ -26,7 +26,9 @@ try {
     if (!$frame.Success) { throw 'Missing preview frame' }
     $frame.Groups[1].Value | & node --check
     if ($LASTEXITCODE) { throw 'Syntax check failed in the preview iframe' }
-    foreach ($name in 'StoreChecks','GitChecks','NasChecks','NasListChecks','NasRaceChecks','RemoteChecks','GitHubPushChecks','EngineeringChecks','SwChecks','PreviewChecks') {
+    $suites = @('StoreChecks','GitChecks','NasChecks','NasListChecks','NasRaceChecks','RemoteChecks','GitHubPushChecks','EngineeringChecks','SwChecks','PreviewChecks')
+    if (!$Headless) { $suites += 'ExplorerChecks' }
+    foreach ($name in $suites) {
         $exe = Join-Path $out.FullName "$name.exe"
         $options = @('/nologo','/codepage:65001','/r:System.Web.Extensions.dll',"/out:$exe")
         $files = @('Store.cs','GitRunner.cs','GitVault.cs','GitHubLink.cs',"$name.cs")
@@ -36,7 +38,8 @@ try {
             $options += '/r:System.Windows.Forms.dll','/r:System.Drawing.dll',"/main:PartTree.$name"
             $files += 'Bootstrap.cs','NasStore.cs','NasProbe.cs','NasSettings.cs','LegacyImport.cs','NasOutbox.cs','Resolution.cs'
         }
-        if ($name -eq 'RemoteChecks') { $files += 'GitHubManifest.cs','RemoteSources.cs' }
+        if ($name -eq 'ExplorerChecks') { $files += 'ExplorerPicker.cs' }
+        if ($name -eq 'RemoteChecks') { $files += 'GitHubManifest.cs','RemoteSources.cs','LocationPreview.cs','ExplorerPicker.cs' }
         if ($name -eq 'PreviewChecks') {
             $files = @($files | Where-Object { $_ -ne 'PreviewChecks.cs' })
             $files += 'ModuleStore.cs','mods\sw-preview\PreviewService.cs','mods\sw-preview\PreviewWorker.cs','mods\sw-preview\PreviewChecks.cs'

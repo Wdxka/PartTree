@@ -126,7 +126,7 @@ namespace PartTree {
             readonly Color ink=Color.FromArgb(28,47,72),accent=Color.FromArgb(33,92,181);
             object view;
             Button active;
-            bool drawing,ready,closing;
+            bool drawing,initializing,ready,closing,checking;
             int count,checkStep,target=-1;
             ComboBox pages;
             double[] before;
@@ -243,15 +243,20 @@ namespace PartTree {
                     "     |     拖动使用当前工具，滚轮缩放，F 适合窗口，Esc 关闭";
             }
             void Loaded(string file) {
-                if(closing||ready)return;
+                if(closing||initializing||ready)return;
+                // ActiveX calls can pump timer events while the sheet menu is
+                // still being populated. Do not handle tools until it is ready.
+                initializing=true;
                 BeginInvoke((Action)(()=>{
                     if(closing||ready)return;
                     try {
                         if(!String.Equals(Path.GetFullPath(Convert.ToString(Get("FileName"))),data.file,StringComparison.OrdinalIgnoreCase))
                             throw new InvalidDataException();
                         engine=Convert.ToString(Get("Version"));
-                        ready=true;
                         Toolbar();Hint();Orient(7);
+                        if(closing)return;
+                        ready=true;
+                        initializing=false;
                         if(!check)Reply(new Result{engine=engine,count=count});
                     } catch {Abort("无法核对 eDrawings 当前文档。请检查文件与查看器版本。");}
                 }));
@@ -266,7 +271,8 @@ namespace PartTree {
                 if(closing)return;
                 if(parent.HasExited){Close();return;}
                 if(!replied&&elapsed.Elapsed.TotalSeconds>27){Abort("eDrawings 加载超时。");return;}
-                if(!ready||!check)return;
+                if(!ready||!check||checking)return;
+                checking=true;
                 try{
                     // Real-file self-check reads the camera back after changing a view.
                     checkStep++;
@@ -299,6 +305,7 @@ namespace PartTree {
                         Close();
                     }
                 }catch{Abort("交互工具栏或视角验证失败，请检查 eDrawings。");}
+                finally{checking=false;}
             }
             protected override bool ProcessCmdKey(ref Message msg,Keys key){
                 if(key==Keys.Escape){Close();return true;}

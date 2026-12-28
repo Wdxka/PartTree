@@ -16,6 +16,7 @@
 !/PartTree-src/*.css
 !/PartTree-src/*.html
 !/PartTree-src/app.manifest
+!/PartTree-src/Workflow.svg
 !/PartTree-src/mods/
 /PartTree-src/mods/*
 !/PartTree-src/mods/sw-preview/

@@ -12,7 +12,7 @@
   const deniedRpc=async (cmd,data={})=>{try{await rpc(cmd,data);return false}catch{return true}};
   const signIn=async name=>{$('loginName').value=name;await action('signIn')};
   test(!!$('loginName')&&await deniedRpc('init')&&await deniedRpc('feedbackList')&&await deniedRpc('nasList'),'首次登录前拦截项目、反馈和 NAS 访问');
-  test(await deniedRpc('remoteBrowse')&&await deniedRpc('remoteBranches')&&await deniedRpc('remoteCheck')&&await deniedRpc('remotePull')&&await deniedRpc('remotePick'),'登录前禁止读取或拉取远端');
+  test(await deniedRpc('remoteBrowse')&&await deniedRpc('remoteBranches')&&await deniedRpc('remoteCheck')&&await deniedRpc('remotePull')&&await deniedRpc('remotePick')&&await deniedRpc('remotePickCad')&&await deniedRpc('remoteInspect'),'登录前禁止读取或拉取远端');
   test(await deniedRpc('previewLocal')&&await deniedRpc('previewVersion')&&await deniedRpc('previewView'),'登录前不能读取模型预览或启动查看器');
   test(await deniedRpc('swRead')&&await deniedRpc('swArm')&&await deniedRpc('swRecover'),'未登录时禁止连接或更改 SW');
   await screen('login');
@@ -588,7 +588,12 @@
   await screen('projects-empty');
   await action('remoteConnect');await action('remoteKind','folder');
   test(['#dialog','#dialog .body','.remote-panel','#dialog .actions'].every(x=>{const el=document.querySelector(x);return el&&el.clientWidth>=el.scrollWidth}),'深色大字号下远端连接窗口不溢出');
-  await screen('remote-narrow');closeModal();
+  await screen('remote-narrow');
+  document.dispatchEvent(new KeyboardEvent('keydown',{key:'F1',bubbles:true,cancelable:true}));
+  test(!!$('remoteRoot')&&!$('usageMap'),'输入来源期间 F1 不会打断当前表单');
+  await rpc('remoteFixtureTest',{step:'pick-cad'});await action('remotePickCad');
+  test(!!$('sourceSummary')&&['#dialog','#dialog .body','.source-path','#sourceSummary','#sourceChildren'].every(x=>{const el=document.querySelector(x);return el&&el.clientWidth>=el.scrollWidth}),'大字号深色皮肤下文件定位和子目录不溢出');
+  await screen('picker-narrow');closeModal();
   await action('previewLocal');await verifyPreviewFrame('empty');
   test(!previewSession.ref&&!$('previewRevision')&&!proj(),'项目列表为空时仍能预览本机文件，不恢复任何项目');closeModal();
   await action('import');
@@ -631,6 +636,7 @@
    await verifyPreviewFrame('painted');await screen('preview-drawing');
    test(await deniedRpc('previewView',{ticket:oldTicket}),'交互窗口打开时切换文件使旧预览票据失效');
    const viewDrawing=await interactivePreview();
+   if(!viewDrawing?.switched)throw Error('工程图翻页未完成，页数 '+(viewDrawing?.count??'未知')+'。'+$('previewStatus').textContent);
    test(viewDrawing?.count===4&&viewDrawing.switched,'eDrawings 真实工程图读取 4 张图纸页并切换页面');
    closeModal();
    await action('file');await until(()=>$('fileRows')?.querySelector('[data-act=previewFile]'));
@@ -647,7 +653,12 @@
    test(await deniedRpc('previewView',{ticket:lastTicket})&&JSON.stringify(db.git)===beforePreview,'关闭预览后票据失效，Git 版本没有变化');
    await action('tree');await rpc('previewEdit',{token:work().token});await scan(false);
    test(current().id==='S01'&&work().head==='S01','预览测试项目建立第二版');
+   // Publishing S01 is asynchronous. Populate the collaboration metadata
+   // before the baseline so a normal poll between dialogs is idempotent.
+   await until(()=>!collabBusy&&!watching);
+   test(await syncCollabRead()&&Array.isArray(proj().collabReviews),'跨版本查看前读取本次提交的协作状态');
    const stateBeforeCompare=JSON.stringify(db);
+   test(await syncCollabRead()&&JSON.stringify(db)===stateBeforeCompare,'再次读取同一共享记录不改变预览基准');
    db.skin={...presets[0]};skin(db.skin);
    await rpc('wide');await delay(220);
    await openModelPreview('压板.SLDPRT');await verifyPreviewFrame('painted');
@@ -705,7 +716,68 @@
   const noOverflow=()=>['#dialog','#dialog .body','.remote-panel','#dialog .actions'].every(x=>{const el=document.querySelector(x);return el&&el.clientWidth>=el.scrollWidth});
   await action('projectRemoveOK','sample');
   test(!proj()&&$('remoteNav')?.dataset.act==='remoteConnect'&&document.querySelector('.empty-workspace [data-act=remoteConnect]'),'空工作区侧栏和中央都可直接连接');
-  await screen('remote-empty');
+  $('toast').hidden=true;await screen('remote-empty');
+  document.dispatchEvent(new KeyboardEvent('keydown',{key:'F1',bubbles:true,cancelable:true}));
+  await until(()=>$('flowImage')?.complete&&$('flowImage').naturalWidth>0);
+  test($('usageMap').dataset.step==='0'&&$('flowImage').naturalHeight===634,'F1 从空工作区打开正确的接入流程');
+  await screen('flow-connect');
+  for(let index=1;index<4;index++){
+   await action('flowStep',String(index));
+   await $('flowImage').decode();
+   test($('flowImage').naturalHeight===[634,676,652,2196][index]&&$('usageMap').querySelector('[aria-pressed=true]').dataset.id===String(index),'流程图阶段切换 '+index);
+   await screen('flow-'+index)
+  }
+  await action('flowZoom');test($('flowScroll').scrollWidth>$('flowScroll').clientWidth,'流程图可放大查看');
+  await action('flowZoom');closeModal();test(!proj()&&db.projects.length===1,'查看指南不改变项目和版本');
+  await action('remoteConnect');
+  const originalField=$('remoteRoot').value;
+  await action('remotePick');await action('remotePickCad');
+  test($('remoteRoot').value===originalField&&remoteForm.kind==='share'&&!remoteForm.location,'取消目录或文件选择不会改变表单');
+  $('remoteRepo').value='team/handheld';$('remoteGitBranch').value='work/a';
+  const chosen=await fixtureRemote('pick-cad');await action('remotePickCad');
+  const foundRoot=remoteForm.root;
+  test(remoteForm.kind==='folder'&&$('remoteRoot').value===foundRoot&&chosen===foundRoot+'\\悬挂底盘总装.SLDASM'&&$('sourceSummary').textContent.includes('定位文件'),'可以从共享选择页直接用总装文件定位普通工程目录');
+  test(noOverflow()&&remoteForm.location.assemblies===1&&remoteForm.location.drawings===1&&remoteForm.location.parts===2&&remoteForm.location.folders===9&&!proj(),'预览只统计本层 CAD 文件，排除 SW 临时文件，不产生项目或拉取内容');
+  test($('remoteRoot').scrollWidth<=$('remoteRoot').clientWidth&&$('remoteRoot').scrollHeight<=$('remoteRoot').clientHeight+1,'长项目地址可换行，不需要水平滚动');
+  await screen('picker-project');
+  await action('remoteMore');$('sourceFind').value='摆臂';$('sourceFind').dispatchEvent(new Event('input'));
+  test($('sourceResults').children.length===1&&$('sourceResults').textContent==='摆臂','可按名称筛选许多子目录');
+  await screen('picker-search');
+  await action('remoteDown',$('sourceResults').querySelector('button').dataset.id);
+  test(remoteForm.root===foundRoot+'\\摆臂'&&remoteForm.location.parts===1&&remoteForm.location.sample==='左摆臂.SLDPRT','从预览进入正确的子目录');
+  await action('remoteUp');
+  test(remoteForm.root===foundRoot&&$('remoteRepo').value==='team/handheld'&&$('remoteGitBranch').value==='work/a','返回总装目录时保留仓库和分支设置');
+  const pasteLocation=text=>{
+   const data=new DataTransfer();data.setData('text/plain',text);
+   $('remoteRoot').dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))
+  };
+  pasteLocation('\\\\fileserver\\cad\\悬挂底盘');
+  test($('remoteRoot').value==='\\\\fileserver\\cad\\悬挂底盘'&&!remoteRunning,'粘贴完整共享路径会覆盖原地址，不自动连接');
+  pasteLocation(chosen+'\r\n'+foundRoot);
+  test($('formerr').textContent.includes('一个')&&$('remoteRoot').value==='\\\\fileserver\\cad\\悬挂底盘','复制多个文件时保留原地址并提示单选');
+  pasteLocation('"'+chosen+'"');
+  test(!$('formerr').textContent&&$('remoteRoot').value==='"'+chosen+'"','带引号的完整地址替换旧路径并清除提示');
+  test(!$('sourceSummary')&&!remoteForm.location,'编辑地址后马上清除旧目录预览');
+  $('remoteRoot').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  await until(()=>remoteForm.location?.selected&&!remoteRunning);
+  test(remoteForm.root===foundRoot&&!proj(),'粘贴带引号的文件路径按回车定位，不默认为单文件绑定');
+  await action('remoteKind','share');await fixtureRemote('pick-folder');await action('remotePick');
+  test($('sourceSummary').textContent.includes('改用普通 SW 文件夹')&&remoteForm.kind==='share','选择普通目录后提示更换来源，不擅自切换共享选项');
+  $('remoteRoot').value=nasFixture.shared+'\\PartTree-v1';$('remoteRoot').dispatchEvent(new Event('input'));await action('remoteBrowse');
+  test(remoteForm.root===nasFixture.shared&&remoteForm.location.adjusted&&remoteForm.location.shared,'选到 PartTree-v1 时自动定位共享根目录');
+  await action('remoteBrowse');test(!!$('remoteBranch')&&noOverflow(),'识别共享根目录后可以读取项目列表');
+  await screen('picker-share');
+  $('remoteRoot').value=foundRoot;$('remoteRoot').dispatchEvent(new Event('input'));
+  test(!$('remoteBranch')&&!remoteForm.list&&!remoteForm.sourceId&&!!$('dialog').querySelector('.actions [data-act=remoteBrowse]'),'切换地址时清除旧项目编号和分支信息');
+  $('remoteRoot').value=nasFixture.shared;$('remoteRoot').dispatchEvent(new Event('input'));
+  await action('remoteBrowse');await action('remoteKind','folder');
+  $('remoteRoot').value=foundRoot;$('remoteRoot').dispatchEvent(new Event('input'));
+  test(!remoteForm.list&&!remoteForm.sourceId&&!remoteForm.branch&&$('dialog').querySelector('.actions .primary')?.dataset.act==='remoteCompare','读取共享列表后改选普通路径，仍由拉取对比继续');
+  const locating=action('remoteInspect');
+  test($('remoteRoot').disabled&&$('dialog').querySelector('[data-act=remotePickCad]').disabled,'查看目录时锁定地址和定位按钮，防止较早的结果替换新地址');
+  await locating;
+  test(!$('remoteRoot').disabled&&remoteForm.root===foundRoot&&remoteForm.location.parts===2,'查看完成后可以继续输入文件或目录地址');
+  closeModal();
   await connect();test(noOverflow()&&!$('remoteAuto'),'普通 NAS 连接表单可独立指定 GitHub 版本仓库，不显示无关共享分支');
   await action('remoteBranches');
   test($('remoteGitChoice').options.length===3&&$('remoteGitChoice').value==='main','读取 GitHub 主线与多层工作分支');
@@ -722,7 +794,8 @@
   test(tracked.remote?.source.repo==='team/handheld'&&!tracked.remote.auto&&env.nas===ownNas&&!collabEnabled()&&!autoRule(),'连接普通 NAS 后仅保存独立的项目来源，不更改共享或上传设置');
   test(tracked.branches.length===3&&remoteTrack(tracked).head==='R01'&&firstCopy&&work().path!==remoteRoot&&db.git[tracked.id].R01.length===40,'建立真实 Git 远端分支与独立工作目录');
   test((await fixtureRemote('read',firstCopy)).text==='upper part 1','工作目录中的真实相对路径和初版内容均保留');
-  closeModal();await action('switchWork');
+  closeModal();await action('usageFlow');
+  test($('usageMap').dataset.step==='1','已连接项目默认显示接收更新的步骤');closeModal();await action('switchWork');
   test(!$('dialog').querySelector('[data-id="'+remoteTrack(tracked).id+'"]'),'只读跟踪分支不能被选作工作目录');closeModal();
   await action('settings');test($('work').options.length===1,'设置中也排除只读分支');closeModal();
   await fixtureRemote('delay');await action('remoteOpen');
@@ -791,7 +864,13 @@
   test(work().head==='S03'&&work().token!==firstCopy&&!work().tracking&&branch('main').head==='R01','从只读远端版本生成新的可编辑工作副本');
   closeModal();await action('remoteOpen');await action('remoteDetach');await action('remoteDetachYes');await remoteTick();
   test(!tracked.remote&&tracked.commits.length===4&&tracked.branches.some(b=>b.tracking&&b.head==='S03')&&!collabEnabled(),'解除绑定保留已拉取的 Git 记录，也不启用意外上传');
-  await action('remoteOpen');await action('remoteKind','folder');$('remoteRoot').value=remoteRoot;
+  await action('remoteOpen');
+  await fixtureRemote('pick-cad');await action('remotePickCad');
+  test(remoteForm.p===tracked&&remoteForm.location.selected==='悬挂底盘总装.SLDASM'&&remoteForm.kind==='folder'&&noOverflow()&&!tracked.remote,'绑定现有项目时可用总装定位，预览不立即改变绑定');
+  $('remoteRoot').value=remoteRoot+'\\终端.SLDASM';$('remoteRoot').dispatchEvent(new Event('input'));
+  await action('remoteCompare');
+  test(remoteForm.root===remoteRoot&&remoteForm.location.selected==='终端.SLDASM'&&!remoteForm.result&&!tracked.remote,'直接粘贴总装文件点击对比，先确认文件夹范围再继续');
+  await screen('picker-bind');
   await action('remoteCompare');await action('remoteConfirm');
   test(tracked.remote?.source.kind==='folder'&&!tracked.remote.source.repo&&remoteBase(tracked).id==='S04'&&work().head==='S03','现有项目可独立绑定纯 NAS，不强制配置 GitHub');
   closeModal();await action('switch');
