@@ -49,6 +49,7 @@ namespace PartTree {
             // Visibility belongs to this account's UI index, never to the Git
             // project itself. Keep every commit, path token and tag reachable.
             public string[] removedProjects {get;set;}
+            public long trashRevision {get;set;}
             public bool IsRemoved(string id) { return removedProjects!=null && removedProjects.Contains(id); }
             public Index git {get;set;}
         }
@@ -369,7 +370,11 @@ namespace PartTree {
             var old=Real(state);
             var requested=Parse(json);
             var next=Real(requested);
-            if(old.Keys.Except(next.Keys).Any())throw new InvalidDataException("保存时不能移除现有项目。");
+            if(old.Keys.Except(next.Keys).Any() ||
+               state.projects.Select(x=>x.id).Except(requested.projects.Select(x=>x.id)).Any())
+                throw new InvalidDataException("保存时不能移除现有项目。");
+            if(requested.trashRevision!=state.trashRevision||requested.git.Keys.Except(state.git.Keys).Any())
+                throw new InvalidDataException("本机项目列表已更新，请重新打开 PartTree。");
             var root=Store.Json().Deserialize<Dictionary<string,object>>(json);
             if(requested.removedProjects!=null) {
                 var ids=new HashSet<string>(requested.projects.Select(p=>p.id));

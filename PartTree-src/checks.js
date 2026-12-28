@@ -15,6 +15,7 @@
   test(await deniedRpc('remoteBrowse')&&await deniedRpc('remoteBranches')&&await deniedRpc('remoteCheck')&&await deniedRpc('remotePull')&&await deniedRpc('remotePick')&&await deniedRpc('remotePickCad')&&await deniedRpc('remoteInspect'),'登录前禁止读取或拉取远端');
   test(await deniedRpc('previewLocal')&&await deniedRpc('previewVersion')&&await deniedRpc('previewView'),'登录前不能读取模型预览或启动查看器');
   test(await deniedRpc('swRead')&&await deniedRpc('swArm')&&await deniedRpc('swRecover'),'未登录时禁止连接或更改 SW');
+  test(await deniedRpc('trashPreview')&&await deniedRpc('trashCommit')&&await deniedRpc('trashRetry'),'登录前禁止读取或清理回收站');
   await screen('login');
   await mock('pending');
   $('loginName').value='test-member';
@@ -912,6 +913,66 @@
   }
   await action('signOut');await signIn('test-member');
   test(!db.projects.some(x=>x.remote||x.id===firstRemote)&&!remoteForm,'账号隔离不泄露绑定、暂存清单或下载票据');
+  // Exercise destructive controls only in an isolated synthetic account.
+  await action('signOut');await signIn('trash-member');
+  await pick('receiver');$('title').value='底盘总装';await action('importOK');
+  const keepProject=proj(),keepOid=oidOf(current());
+  await pick('peer');$('title').value='底盘试装 · 临时副本';await action('importOK');
+  const discard=proj(),oldDir=work().path,oldToken=work().token;
+  await queueCall('nasEnqueue',{...refOf(current()),oid:oidOf(current())});
+  test(await deniedRpc('trashPreview',{project:discard.id}),'正常项目不能直接彻底删除');
+  await action('projectRemoveOK','sample');await action('projectRemoveOK',discard.id);
+  await action('projectBin');
+  const fitsTrash=()=>['#dialog','#dialog .body','#dialog .actions'].every(x=>{const el=document.querySelector(x);return el.clientWidth>=el.scrollWidth});
+  test(removedProjectCount()===2&&pickerButton('trashOne',discard.id)&&pickerButton('trashAll')&&pickerButton('projectRestore','sample')&&fitsTrash(),'回收站并列提供恢复、彻底删除与清空入口');
+  await screen('trash-list');
+  await action('trashOne',discard.id);
+  test(document.activeElement===pickerButton('trashBack')&&pickerButton('trashCommit').disabled&&$('trashPlan').textContent.includes(oldDir)&&$('trashPlan').textContent.includes('NAS 待传版本')&&$('trashPlan').textContent.includes('共用')&&fitsTrash(),'单项确认核对目录、共享快照与待传警告，默认聚焦取消');
+  await screen('trash-confirm');
+  await action('trashCommit');
+  $('dialog').dispatchEvent(new Event('cancel',{cancelable:true}));
+  test(!!$('removedProjects')&&removedProjectCount()===2&&document.activeElement===pickerButton('projectRestore',discard.id),'未勾选不能删除，Esc 返回回收站并定位项目');
+  await action('trashOne',discard.id);
+  $('trashConsent').click();pickerButton('trashCommit').click();
+  await until(()=>!busy&&!!$('removedProjects'));
+  test(proj()===keepProject&&oidOf(current())===keepOid&&removedProjectCount()===1&&!db.projects.includes(discard)&&!db.git[discard.id]&&!gitCache.has(discard.id)&&!nasView.queue.items.length&&!env.trashCleaning,'单删本机记录与待传版本，保留当前工作项目和其他已移除项');
+  test(!JSON.parse((await rpc('init')).state).projects.some(x=>x.id===discard.id)&&await deniedRpc('gitLog',{project:discard.id})&&await deniedRpc('capture',{token:oldToken,key:''}),'本机索引、Git 和工作目录令牌同步失效');
+  await pick('peer');
+  test(!!$('title')&&picking.token!==oldToken&&picking.path===oldDir,'原图目录直接重新导入，不再进入恢复流程');
+  $('title').value='底盘试装 · 重新导入';await action('importOK');
+  test(proj().id!==discard.id&&current().key===discard.commits[0].key,'重新导入产生独立历史，原图数据不变');
+  await action('projectRemoveOK',keepProject.id);await action('projectRemoveOK',proj().id);
+  await action('projectBin');await action('trashAll');
+  const typeTrash=text=>{$('trashConsent').value=text;$('trashConsent').dispatchEvent(new Event('input'))};
+  typeTrash('全部');
+  test(!proj()&&removedProjectCount()===3&&pickerButton('trashCommit').disabled&&$('trashPlan').querySelectorAll('.project-text').length===3,'无活动项目时可清空，错误确认文本不能提交');
+  typeTrash('清空');await screen('trash-all');await action('trashBack');
+  test(!!$('removedProjects')&&db.projects.length===3,'批量确认后仍可取消');
+  await rpc('narrow');skin({...presets[2],font:17});await delay(150);
+  await action('trashAll');typeTrash('清空');
+  test(fitsTrash()&&!pickerButton('trashCommit').disabled&&pickerButton('trashCommit').getBoundingClientRect().bottom<=innerHeight,'窄窗口大字体深色皮肤下可以清空');
+  await screen('trash-dark');
+  await action('trashCommit');
+  test(!db.projects.length&&!removedProjectCount()&&!env.trashCleaning&&!pickerButton('trashAll')&&!$('page').querySelector('[data-act=projectBin]')&&$('removedProjects').textContent.includes('已清空'),'清空后移除旧计数和清空按钮');
+  skin(presets[0]);await screen('trash-empty');closeModal();
+  await action('signOut');await signIn('trash-member');
+  test(!proj()&&!db.projects.length&&!Object.keys(db.git).length&&!removedProjectCount()&&!!$('page').querySelector('[data-act=import]'),'重启会话后空列表仍可导入，示例项目不会复活');
+  if(env.testPreview){
+   await pick('preview');await action('importOK');
+   const originalTutorial=current(),tutorialId=proj().id;
+   await action('projectRemoveOK',tutorialId);await action('projectBin');
+   await action('trashOne',tutorialId);
+   test(originalTutorial.count===3&&$('trashPlan').textContent.includes(size(originalTutorial.bytes)),'真实 SW 回收站正确统计三种文件的独占快照空间');
+   await screen('trash-tutorial');
+   $('trashConsent').click();await action('trashCommit');
+   test(!db.projects.length&&!env.trashCleaning&&await deniedRpc('gitLog',{project:tutorialId}),'真实 SW 测试项目可单独彻底删除');
+   await pick('preview-again');await action('importOK');
+   test(originalTutorial.key===current().key&&proj().id!==tutorialId,'真实 SW 教程副本重新导入，零件、装配体和工程图的清单哈希完全一致');
+   await action('projectRemoveOK',proj().id);await action('projectBin');await action('trashAll');typeTrash('清空');
+   await action('trashCommit');closeModal()
+  }
+  await action('signOut');await signIn('test-member');
+  test(db.projects.some(x=>x.id===fixtureProject)&&db.projects.some(x=>x.id==='sample'),'清空隔离测试账号不会改变原账号项目');
   test(errors.length===0,'未捕获界面错误检查');
   await report(true)
  }catch(e){await report(false,e)}

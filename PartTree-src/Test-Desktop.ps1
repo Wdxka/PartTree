@@ -34,6 +34,26 @@ if ($process.ExitCode -ne 0 -or !$result.ok -or $result.error -or $result.errors
     throw "Test failure $($result.error)"
 }
 
+# Verify deletion independently of the renderer. Use the same synthetic
+# numeric identity as GitHubSession's test-only account provider.
+$sha = [Security.Cryptography.SHA256]::Create()
+try { $trashUser = 1L + [BitConverter]::ToUInt32($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes('trash-member')),0) }
+finally { $sha.Dispose() }
+$trash = Join-Path $run.FullName "accounts\$trashUser"
+$vault = Join-Path $trash 'vault'
+$index = Get-Content -LiteralPath (Join-Path $vault 'projects.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($index.projects.Count -or $index.current -or $index.removedProjects.Count -or $index.trashRevision -lt 2) {
+    throw 'Expected empty account after clearing trash'
+}
+foreach ($folder in 'manifests','objects','repos') {
+    if (@(Get-ChildItem -LiteralPath (Join-Path $vault $folder) -File -Recurse -Force).Count) { throw "Remaining content in $folder" }
+}
+if (@(Get-ChildItem -LiteralPath $vault -Force | Where-Object { $_.Name -match '^(trash-|purge-)' }).Count) {
+    throw 'Unexpected incomplete cleanup'
+}
+$queue = Get-Content -LiteralPath (Join-Path $trash 'nas-outbox.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($queue.items.Count -or $queue.rules.Count) { throw 'Deleted project still in upload queue' }
+Write-Output 'Verified an empty project index, Git store, snapshot store and queue after deletion'
 # Only the synthetic original belongs in the local pre-save directory.
 $backupFiles = @(Get-ChildItem -LiteralPath (Join-Path $run.FullName 'sw-recovery') -Recurse -File)
 if ($backupFiles.Count -ne 1 -or $backupFiles[0].Name -ne '上壳.SLDPRT' -or

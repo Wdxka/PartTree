@@ -6,6 +6,7 @@ const listedProjects=()=>db.projects.filter(p=>!projectRemoved(p.id));
 const projectLocation=p=>p.demo?'示例项目':p.branches.find(b=>b.id===p.work)?.path||p.branches.find(b=>b.path)?.path||'本地项目';
 const projectLabel=p=>`<span class="project-text grow"><b>${esc(p.name)}${p.remote?' · '+esc(remoteLabel(p)):''}</b><small>${esc(projectLocation(p))}</small></span>`;
 const removedProjectCount=()=>db.removedProjects?.length||0;
+const binButton=()=>(removedProjectCount()||env?.trashCleaning)?btn('projectBin',removedProjectCount()?'已移除 ('+removedProjectCount()+')':'回收站 · 待清理','trash','link small'):'';
 function projectPicker(focusId){
  const active=proj();
  const rows=listedProjects().map(p=>{
@@ -17,10 +18,9 @@ function projectPicker(focusId){
    <button type="button" class="icon-btn project-more" data-act="projectRemove" data-id="${id}" title="从项目列表移除" aria-label="移除项目 ${label}" aria-haspopup="dialog">${icon('more')}</button>
   </div>`
  }).join('');
- const removed=removedProjectCount();
  modal('切换项目',`<div id="projects" class="stack">${rows||'<p class="hint">项目列表为空，可恢复之前的项目或导入本地目录。</p>'}</div>`+
   (rows?'<small class="project-tip">右键、长按项目或点击 ··· 可从列表移除。</small>':''),
-  (removed?btn('projectBin','已移除 ('+removed+')','restore','link small'):'')+
+  binButton()+
   '<span class="grow"></span>'+(canMigrate()?btn('migrate','复制旧版项目','copy'):'')+btn('import','导入本地项目','file')+btn('remoteConnect','连接远端仓库','cloud','primary'));
  installProjectGestures($('projects'));
  if(focusId)Array.from($('projects').children).find(row=>row.dataset.project===focusId)?.querySelector('.project-more')?.focus();
@@ -92,13 +92,83 @@ function confirmProjectRemoval(p){
  $('dialog').querySelector('[data-act=projectBack]').focus()
 }
 
-function removedProjectList(selectedId){
+function removedProjectList(selectedId,notice=''){
  const byProject=new Map(db.projects.map(p=>[p.id,p]));
  const rows=(db.removedProjects||[]).slice().reverse().map(id=>byProject.get(id)).filter(Boolean);
- modal('已移除的项目',`<p class="hint">恢复后可查看原有版本，不会改写图纸。共享地址与原目标一致时，NAS 待传版本会继续发送。</p>
-  <div class="stack" id="removedProjects">${rows.map(p=>`<div class="project-row restored ${p.id===selectedId?'chosen':''}">${projectLabel(p)}${btn('projectRestore','恢复并打开','restore','small',p.id)}</div>`).join('')||empty('暂无已移除的项目')}</div>`,
-  btn('switch','返回列表')+btn('cancel','完成','','primary'));
- if(selectedId)Array.from($('removedProjects').querySelectorAll('button')).find(b=>b.dataset.id===selectedId)?.focus()
+ const pending=env.trashCleaning;
+ const message=pending?`<div class="note row"><span class="grow">项目记录已删除，部分存档暂时无法清理。检查文件占用和权限后重试，下次登录时也会自动重试。</span>${btn('trashRetry','重试清理','refresh','small')}</div>`:
+  notice?`<div class="trash-success row" role="status">${icon('ok')}${esc(notice)}</div>`:'';
+ modal('已移除的项目',`${message}${rows.length?'<p class="hint">恢复后可继续查看历史并发送待传版本。彻底删除只清理本机存档，保留原图和远端文件。</p>':''}
+  <div class="stack" id="removedProjects">${rows.map(p=>`<div class="project-row restored ${p.id===selectedId?'chosen':''}" role="group" aria-label="${esc(p.name)}">
+   ${projectLabel(p)}${btn('projectRestore','恢复并打开','restore','small',p.id)}
+   ${pending?'':btn('trashOne','彻底删除','trash','small danger',p.id)}
+  </div>`).join('')||(pending?'':empty('回收站已清空'))}</div>`,
+  (rows.length&&!pending?btn('trashAll','清空回收站','trash','danger link small'):'')+
+  '<span class="grow"></span>'+btn('switch','返回列表')+btn('cancel','完成','','primary'));
+ if(selectedId)Array.from($('removedProjects').querySelectorAll('[data-act=projectRestore]')).find(b=>b.dataset.id===selectedId)?.focus()
+}
+
+// The WebView modal sits above the global busy layer. Keep a status message
+// inside the dialog while a large history is checked or cleaned.
+async function waitTrash(text,fn){
+ const status=document.createElement('div');
+ status.setAttribute('role','status');status.className='trash-busy';
+ status.textContent=text;$('dialog').append(status);
+ try{return await wait(text,fn)}finally{status.remove()}
+}
+
+async function confirmTrash(id,all){
+ const info=await waitTrash('正在核对本机版本、共用文件和待传队列…',()=>rpc('trashPreview',{project:all?'':id,all:all?'yes':'no'}));
+ const records=info.ids.map(key=>db.projects.find(p=>p.id===key&&projectRemoved(key)));
+ if(records.some(p=>!p)||!records.length||records.length!==(all?removedProjectCount():1)||(!all&&id!==records[0].id))
+  throw Error('项目列表已变更，请重新打开 PartTree。');
+ const unsent=[info.uploads?info.uploads+' 个 NAS 待传版本':'',info.collab?info.collab+' 份待同步的任务与审核记录':''].filter(Boolean).join('、');
+ const title=all?'清空回收站？':'彻底删除这个项目？';
+ modal(title,`<div id="trashPlan">
+  <div class="trash-targets" tabindex="0" aria-label="将从本机删除的项目">${records.map(p=>`<div class="row">${projectLabel(p)}<span class="muted small">${p.commits.length} 个版本</span></div>`).join('')}</div>
+  <div class="trash-stats row wrap"><b>${records.length} 个项目 · ${info.versions} 个版本</b><span>预计释放快照空间 ${size(info.bytes)}</span></div>
+  <p class="trash-warning">将永久删除当前账号在本机的版本历史、任务和审核记录，无法恢复。</p>
+  ${unsent?`<p class="trash-unsent">还会取消并删除${esc(unsent)}。如需保留，请先恢复项目并同步。</p>`:''}
+  <p class="hint">保留工作目录原图、SW 恢复副本和 NAS、GitHub 上的内容。${info.shared?'其他项目共用的 '+info.shared+' 份文件快照也会保留。':''}</p>
+  ${all?field('输入「清空」确认删除这 '+records.length+' 个项目','<input type="text" id="trashConsent" maxlength="12" autocomplete="off" spellcheck="false" placeholder="清空">'):'<label class="row trash-check"><input type="checkbox" id="trashConsent">我已核对项目，确认永久删除本机存档</label>'}
+ </div>`,btn('trashBack','取消','','',id||'')+btn('trashCommit',all?'确认清空':'彻底删除','trash','remove-confirm'));
+ const control=$('trashConsent'),button=$('dialog').querySelector('[data-act=trashCommit]');
+ const confirmed=()=>all?control.value.trim()==='清空':control.checked;
+ button.disabled=true;
+ control.addEventListener('input',()=>button.disabled=!confirmed());
+ button.submitTrash=async()=>{
+  if(!confirmed()||button.disabled)return;
+  control.disabled=true;
+  try{
+   const result=await waitTrash('正在清理本机项目存档…',()=>rpc('trashCommit',{ticket:info.ticket,confirmation:all?'清空':'yes'}));
+   const removed=new Set(result.ids);
+   for(const p of db.projects.filter(x=>removed.has(x.id))){
+    if(db.git)delete db.git[p.id];
+    gitCache.delete(p.id);remoteViews.delete(p);collabWrites.delete(p);
+    if(remoteForm?.p===p)remoteForm=null
+   }
+   db.projects=db.projects.filter(p=>!removed.has(p.id));
+   db.removedProjects=db.removedProjects.filter(key=>!removed.has(key));
+   db.trashRevision=result.revision;
+   env.trashCleaning=result.cleaning;
+   env.state=saved=JSON.stringify(db);
+   if(result.queue){nasView.queue=result.queue;nasView.queueError=''}
+   if(!proj())render();
+   else{$('fileRows')?.dispatchEvent(new Event('projectsChanged'));queueStatus()}
+   removedProjectList('',all?'已彻底删除 '+removed.size+' 个项目的本机存档。':'已彻底删除「'+records[0].name+'」的本机存档。')
+  }catch(e){
+   removedProjectList(id);
+   throw e
+  }
+ };
+ $('dialog').querySelector('[data-act=trashBack]').focus()
+}
+
+async function retryTrash(){
+ const cleared=await waitTrash('正在清理剩余存档…',()=>rpc('trashRetry'));
+ env.trashCleaning=!cleared;
+ if(!proj())render();
+ removedProjectList('',cleared?'已完成本机存档清理。':'')
 }
 
 async function updateProjectList(p,restore){
@@ -132,6 +202,6 @@ function emptyWorkspace(){
  $('page').innerHTML=`<div class="empty-workspace">
   <div class="empty-symbol">${icon('file')}</div><h1>项目列表为空</h1>
   <p class="hint">连接 NAS 共享项目或普通 SW 文件夹，也可以导入本机工程。</p>
-  <div class="row wrap">${btn('remoteConnect','连接远端仓库','cloud','primary')}${btn('import','导入本地项目','file')}${removedProjectCount()?btn('projectBin','已移除 ('+removedProjectCount()+')','restore'):''}</div>
+  <div class="row wrap">${btn('remoteConnect','连接远端仓库','cloud','primary')}${btn('import','导入本地项目','file')}${binButton()}</div>
   ${previewEnabled()?btn('previewLocal','预览本机 SW 文件','eye','link'):''}</div>`
 }

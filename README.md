@@ -2,7 +2,7 @@
 
 面向小型机械设计团队的 Windows 桌面版本管理工具。PartTree 在本机保存 SolidWorks 零件、装配体和工程图的内容快照，用 Git 记录版本关系，通过普通 Windows 共享目录传递工程文件。NAS 只存储文件，无需常驻服务。
 
-**0.9.1 测试版** · [使用流程图](PartTree-src/Workflow.svg) · [使用说明](PartTree-NAS-试用说明.md) · [SW 模型预览 MOD](PartTree-src/mods/sw-preview/) · [20 轮机械工程改进记录](PartTree-20轮工程优化记录.md) · [扩展模块](PartTree-模块扩展说明.md) · [皮肤方案](皮肤方案/)
+**0.9.2 测试版** · [使用流程图](PartTree-src/Workflow.svg) · [使用说明](PartTree-NAS-试用说明.md) · [SW 模型预览 MOD](PartTree-src/mods/sw-preview/) · [20 轮机械工程改进记录](PartTree-20轮工程优化记录.md) · [扩展模块](PartTree-模块扩展说明.md) · [皮肤方案](皮肤方案/)
 
 ## 快速上手
 
@@ -23,6 +23,8 @@
 SW 模型预览 MOD 默认启用，支持按账号停用。快速查看使用 Windows 的 SW 缩略图组件。点击「交互查看」时才会加载本机的 64 位 eDrawings，支持旋转、平移、切换标准视角和图纸页。预览只读取单文件副本，不启动 SolidWorks，不补齐装配引用。实际重建和干涉检查请在 SolidWorks 中进行。
 
 在「切换项目」中右键、长按项目或点击行尾的「···」，确认后可从当前账号的本机列表移除项目。原图、Git 版本、任务和 NAS 文件都会保留。要继续工作，打开「已移除」并选择「恢复并打开」。
+
+需要永久清理时，打开「切换项目 → 已移除」，点击项目右侧的 **彻底删除**，或点击左下角 **清空回收站**。确认后会清除当前账号的本机版本库、独占快照和待传记录，无法从回收站恢复。工作目录原图、SW 恢复副本、其他项目共用的快照以及 NAS、GitHub 上的内容都会保留。详见[清理步骤与范围](PartTree-NAS-试用说明.md#彻底删除与清空回收站)。
 
 ## 解决多人改同一零件的问题
 
@@ -53,7 +55,7 @@ Windows x64 需要 .NET Framework 4.8、Microsoft Edge WebView2 Runtime 和带 G
 git clone https://github.com/Wdxka/PartTree.git
 Set-Location PartTree
 .\PartTree-src\build.ps1 -Release
-.\PartTree-NAS-0.9.1.exe
+.\PartTree-NAS-0.9.2.exe
 ```
 
 首次构建会从 NuGet 下载指定版本的 WebView2 SDK 并核对 SHA-256。EXE 已嵌入界面与 SDK 组件，目标电脑仍需上述运行环境。第三方许可见「设置 → 组件许可」。

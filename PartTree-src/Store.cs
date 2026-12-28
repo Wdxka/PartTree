@@ -26,13 +26,14 @@ namespace PartTree {
         [DllImport("kernel32.dll",SetLastError=true)]
         static extern bool GetFileInformationByHandleEx(SafeFileHandle handle,int kind,out Basic info,int bytes);
         internal const FileAttributes UnsafeAttributes=FileAttributes.ReparsePoint|FileAttributes.Directory|FileAttributes.ReadOnly|FileAttributes.Offline|FileAttributes.Temporary;
-        internal static string Read(string path,bool writable,out long length) {
+        internal static string Read(string path,bool writable,out long length,bool singleLink=false) {
             // FILE_READ_ATTRIBUTES, share read/write/delete, OPEN_EXISTING, OPEN_REPARSE_POINT
             using(var f=CreateFile(path,0x80,7,IntPtr.Zero,3,0x00200000,IntPtr.Zero)) {
                 Info i;Basic b;
                 if(f.IsInvalid||!GetFileInformationByHandle(f,out i)||!GetFileInformationByHandleEx(f,0,out b,Marshal.SizeOf(typeof(Basic))))
                     throw new IOException("无法确认工作文件状态，请核对权限和文件位置。");
                 var flags=(FileAttributes)i.attributes;
+                if(singleLink&&i.links!=1)throw new IOException("本机存档含有硬链接，请先检查文件。");
                 if((flags&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0)
                     throw new IOException("发现链接或云占位文件，无法保证快照完整。");
                 if(writable && ((flags&UnsafeAttributes)!=0||i.links!=1||b.changed<=0))

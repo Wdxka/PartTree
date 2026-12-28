@@ -25,7 +25,8 @@ namespace PartTree {
         GitVault gitVault;
         NasStore nas;
         NasOutbox outbox;
-        bool queueBusy,changingAddress;
+        ProjectTrash trash;
+        bool queueBusy,changingAddress,purging;
         int nasGeneration;
         int networkBusyGeneration = -1;
         bool networkBusy;
@@ -57,6 +58,7 @@ namespace PartTree {
             home=primary?Program.Home:Path.Combine(Program.Home,"accounts",id);
             root=Path.Combine(home,"vault");
             legacy=!primary?null:Program.Testing?Path.Combine(home,"legacy-vault"):Path.Combine(Path.GetDirectoryName(home),"v1","vault");
+            bool cleaning=!TrashTransaction.Open(home,account.UserId);
             store = new Store(root);
             gitVault = new GitVault(root,store){GitHubUser=account.Login};
             preview=new PreviewService(home,store,gitVault);
@@ -69,6 +71,7 @@ namespace PartTree {
             OpenRemotes();
             collab=new NasCollab(home,nas);
             outbox=new NasOutbox(home,account.UserId,store);
+            trash=new ProjectTrash(home,account.UserId,store,gitVault,outbox,cleaning);
             ++nasGeneration;
             feedback=new FeedbackStore(home,account.UserId);
             OpenProtection();
@@ -322,7 +325,7 @@ namespace PartTree {
             try {
                 return await Task.Run<object>(() => {
                     store=null;gitVault=null;nas=null;feedback=null;outbox=null;
-                    collab=null;
+                    collab=null;trash=null;
                     if(cmd=="signOut")account.SignOut();
                     else if(cmd=="signIn")account.SignIn(login,loginAttempt,browser);
                     else account.Resume(loginAttempt);
@@ -366,6 +369,7 @@ namespace PartTree {
             var key = Str(msg,"key");
             var project = Str(msg,"project");
             var version = Str(msg,"version");
+            if(purging)throw new IOException("正在清理回收站，请稍候。");
             if (cmd=="exit") { BeginInvoke((Action)ExitNow); return true; }
             if(cmd=="cancelLogin")return loginAttempt!=null&&loginAttempt.Cancel();
             if(cmd=="signIn"||cmd=="signOut"||cmd=="resume")return await Authenticate(cmd,Str(msg,"login"),Str(msg,"browser")=="yes");
@@ -377,6 +381,19 @@ namespace PartTree {
             }
             if ((authenticating||account.UserId<1||store==null||feedback==null) &&
                 !(Program.Testing&&(cmd=="screen"||cmd=="finish")))throw new IOException("请先登录 GitHub。");
+            if(trash!=null&&trash.RestartRequired)throw new IOException("清理被中断，请完全退出并重新启动 PartTree 以恢复本机存档。");
+            if(cmd=="trashPreview"||cmd=="trashCommit"||cmd=="trashRetry"){
+                if(inflight>1||working||queueBusy||changingAddress||swChecking||swWorker.Writing||readingRemote!=null||remoteTransfers>0)
+                    throw new IOException("本机正在读取或同步文件，请稍后再试。");
+                purging=true;
+                try {
+                    if(cmd=="trashPreview")return await Disk(()=>trash.Preview(project,Str(msg,"all")=="yes"));
+                    if(cmd=="trashRetry")return await Disk(()=>trash.Retry());
+                    var result=(ProjectTrash.Result)await Disk(()=>trash.Commit(Str(msg,"ticket"),Str(msg,"confirmation")));
+                    if(result.ids.Contains(remoteTipProject))remoteTipProject=null;
+                    return result;
+                } finally {purging=false;}
+            }
             if(cmd.StartsWith("remote",StringComparison.Ordinal))return await RemoteCommand(cmd,msg);
             if(cmd.StartsWith("sw",StringComparison.Ordinal))return await SwCommand(cmd,msg);
             if(cmd=="collabRead") {
@@ -393,7 +410,7 @@ namespace PartTree {
                 if(collab==null)throw new IOException("请重新登录。");
                 return await Task.Run(()=>collab.Flush(Str(msg,"project")));
             }
-            if (cmd=="init") return await Disk(()=>new { state=gitVault.Load(), user=account.Login, home=root, test=Program.Testing, testPreview=Program.TestPreview,
+            if (cmd=="init") return await Disk(()=>new { state=gitVault.Load(), trashCleaning=trash.Cleaning, user=account.Login, home=root, test=Program.Testing, testPreview=Program.TestPreview,
                 gitVersion=gitVault.Version, legacy=legacy!=null&&File.Exists(Path.Combine(legacy,"projects.json")), nas=nas.Root, nasGeneration=nasGeneration,
                 offline=account.Offline, feedbackRepo=FeedbackStore.Repo, appVersion=FeedbackStore.Version, modules=ModuleStore.List(Program.Home) });
             if(cmd=="modules") return await Disk(()=>ModuleStore.List(Program.Home));
@@ -518,6 +535,7 @@ namespace PartTree {
             if (cmd=="gitLog") return await Disk(()=>gitVault.ReadLog(project));
             if (cmd=="compare") return await Disk(()=>gitVault.Compare(project,version));
             if (cmd=="legacy") return await Disk(()=>{
+                if(trash.Cleaning)throw new IOException("请先完成回收站清理。");
                 if(legacy==null)throw new IOException("仅初次绑定的账号能导入旧版存档。");
                 if(!gitVault.Empty)throw new IOException("只能向空的 0.2 本地库复制旧项目。");
                 if(String.IsNullOrEmpty(gitVault.Version))throw new IOException("请先安装 Git for Windows。");
@@ -528,6 +546,7 @@ namespace PartTree {
                 if(preview!=null)preview.Dispose();
                 preview=new PreviewService(home,store,gitVault);
                 outbox=new NasOutbox(home,account.UserId,store);
+                trash=new ProjectTrash(home,account.UserId,store,gitVault,outbox);
                 OpenProtection();
                 return old;
             });
@@ -552,8 +571,10 @@ namespace PartTree {
             }
             if (cmd=="pick") {
                 string path;
-                if (Program.TestPreview&&Str(msg,"fixture")=="preview") {
-                    path=Path.Combine(Program.Home,"预览测试");
+                if (Program.TestPreview&&Str(msg,"fixture")=="preview-again") {
+                    path=Path.Combine(home,"预览测试"); // A second pick must not recreate the originals.
+                } else if (Program.TestPreview&&Str(msg,"fixture")=="preview") {
+                    path=Path.Combine(home,"预览测试");
                     Directory.CreateDirectory(path);
                     var dir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"preview-fixtures");
                     File.Copy(Path.Combine(dir,"part.sldprt"),Path.Combine(path,"压板.SLDPRT"));

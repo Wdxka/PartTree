@@ -44,6 +44,8 @@ namespace PartTree {
             } catch {throw Invalid();}
         }
         void Save(Data d) {Store.Atomic(path,Store.Json().Serialize(d));}
+        // Read without advancing any upload cursors while previewing a deletion.
+        internal Data Snapshot(){lock(gate)return Read();}
         GitVault.State State(){return Store.Json().Deserialize<GitVault.State>(store.Load());}
         static GitVault.Project Project(GitVault.State s,string id) {
             if(s.IsRemoved(id))throw new IOException("此项目已从本机列表移除，请先恢复项目再共享。");

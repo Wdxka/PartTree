@@ -18,6 +18,7 @@ const paths={
  settings:'M10 2h4l.7 2.6 2.4 1.3 2.5-.7 2 3.5-1.9 1.9v2.8l1.9 1.9-2 3.5-2.5-.7-2.4 1.3L14 22h-4l-.7-2.6-2.4-1.3-2.5.7-2-3.5 1.9-1.9v-2.8L2.4 8.7l2-3.5 2.5.7 2.4-1.3ZM15.5 12a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0',
  feedback:'M4 3h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H9l-5 4v-4H3V4a1 1 0 0 1 1-1ZM7 8h10M7 12h6',
  exit:'M12 2v10M6 5a9 9 0 1 0 12 0', refresh:'M21 4v6h-6M3 20v-6h6M20.5 10A9 9 0 0 0 4 7M3.5 14A9 9 0 0 0 20 17',
+ trash:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
  down:'m7 10 5 5 5-5', right:'m10 7 5 5-5 5', plus:'M5 12h14M12 5v14',close:'M6 6l12 12M6 18 18 6',
  search:'M17 10a7 7 0 1 0-14 0 7 7 0 1 0 14 0M15 15l6 6',ok:'m4 12 5 5L20 6',
  save:'M12 15V3M7 8l5-5 5 5M4 14v6h16v-6',copy:'M12 2v13m-5-5 5 5 5-5M4 14v6h16v-6',
@@ -79,6 +80,8 @@ function closeModal(){
 }
 $('dialog').addEventListener('cancel',e=>{
  e.preventDefault();if(busy||saving)return;
+ const trashBack=$('dialog').querySelector('[data-act=trashBack]');
+ if(trashBack)return removedProjectList(trashBack.dataset.id);
  const back=$('dialog').querySelector('[data-act=projectBack]');
  if(back)projectPicker(back.dataset.id);else closeModal()
 });
@@ -763,7 +766,10 @@ async function action(a,id){
   })
  }
  case 'projectBack':return projectPicker(id);
- case 'projectBin':return removedProjectList();
+ case 'projectBin':case 'trashBack':return removedProjectList(id);
+ case 'trashOne':case 'trashAll':return confirmTrash(id,a==='trashAll');
+ case 'trashCommit':return $('dialog').querySelector('[data-act=trashCommit]')?.submitTrash?.();
+ case 'trashRetry':return retryTrash();
  case 'projectRemove':return confirmProjectRemoval(db.projects.find(p=>p.id===id));
  case 'projectRestore':case 'projectRemoveOK':return updateProjectList(db.projects.find(p=>p.id===id),a==='projectRestore')
  }
@@ -917,6 +923,7 @@ async function enterWorkspace(){
  if(proj()&&!proj().demo){try{await loadLog(proj())}catch(e){err=e.message;warn(e)}}
  if(collabEnabled())await syncCollabRead();
  render();document.body.classList.remove('locked');$('gate').replaceChildren();
+ if(env.trashCleaning)toast('有存档仍被占用。请在「切换项目」的回收站中重试清理。');
  beginFeedbackSync()
 }
 const ready=startAccount();

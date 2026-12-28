@@ -45,10 +45,10 @@ try {
     $messages | Write-Output
     $run = [string]$messages[0]
     $report = Get-Content -LiteralPath (Join-Path $run 'report.json') -Encoding UTF8 -Raw | ConvertFrom-Json
-    foreach ($check in 'eDrawings 真实零件','eDrawings 真实装配体','eDrawings 真实工程图','交互查看窗口保持打开','切回 R01','快速连续选文件','评审预览一键切换','远端 S01 预览','真实 SW 远端变更') {
+    foreach ($check in 'eDrawings 真实零件','eDrawings 真实装配体','eDrawings 真实工程图','交互查看窗口保持打开','切回 R01','快速连续选文件','评审预览一键切换','远端 S01 预览','真实 SW 远端变更','真实 SW 教程副本重新导入') {
         if (!($report.passed -like "$check*")) { throw "Missing preview check: $check" }
     }
-    foreach ($name in 'preview-part','preview-assembly','preview-drawing','preview-wide','preview-missing','preview-review','remote-preview') {
+    foreach ($name in 'preview-part','preview-assembly','preview-drawing','preview-wide','preview-missing','preview-review','remote-preview','trash-tutorial') {
         $png = Get-Item -LiteralPath (Join-Path $run ($name + '.png'))
         if ($png.Length -lt 4096) { throw "Missing screenshot $name" }
     }

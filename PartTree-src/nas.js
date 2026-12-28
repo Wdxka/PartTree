@@ -4,7 +4,7 @@ const nasView={queue:emptyQueue(),queueError:'',sending:'',checking:false,loadin
 const nasName=()=>{const p=String(env.nas||'').replace(/[\\/]+$/,'');const a=p.split(/[\\/]/);return a.at(-1)||'NAS 共享'};
 const nasSyncState=()=>!env.nas?['未配置','amber']:nasView.sending?['正在上传','gray']:nasView.loading?['正在读取','gray']:nasView.error?[nasView.last?'离线缓存':'无法连接','amber']:nasView.last?['已连接','good']:['等待读取','gray'];
 const onThisNas=item=>!!item&&item.root.toLowerCase()===env.nas.toLowerCase();
-const readyToSend=item=>onThisNas(item)&&!projectRemoved(item.project);
+const readyToSend=item=>onThisNas(item)&&db.projects.some(p=>p.id===item.project)&&!projectRemoved(item.project);
 const autoRule=()=>nasView.queue.rules.find(r=>r.project===proj().id);
 function queueStatus(){
  const n=nasView,items=n.queue.items,paused=items.filter(x=>!readyToSend(x)).length,failed=items.filter(x=>readyToSend(x)&&x.error).length;

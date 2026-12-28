@@ -105,6 +105,25 @@ button.project-more .icon{width:21px;height:21px}
 .project-tip{line-height:1.6}
 .project-row.restored{padding:12px 13px;gap:14px}
 .project-row.restored button{flex:none}
+dialog:has(#removedProjects),dialog:has(#trashPlan){width:min(620px,92vw)}
+.project-row.restored button.danger{border-color:color-mix(in srgb,var(--warn) 29%,var(--line))}
+dialog button.danger:hover{background:color-mix(in srgb,var(--warn) 8%,var(--paper));border-color:var(--warn);color:var(--warn)}
+.trash-success{font-size:.94em;color:var(--green);overflow-wrap:anywhere}
+#trashPlan{display:grid;gap:13px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.trash-targets{border:1px solid var(--line);border-radius:8px;background:var(--sub);max-height:min(308px,36vh);overflow:auto}
+.trash-targets>.row{padding:10px 13px}
+.trash-targets>.row+.row{border-top:1px solid var(--line)}
+.trash-targets .muted{flex:none}
+.trash-stats{justify-content:space-between;font-size:.95em}
+.trash-warning{font-weight:600;color:var(--warn)}
+.trash-unsent{color:var(--amber);background:color-mix(in srgb,var(--amber) 8%,var(--paper));padding:10px 13px;border-radius:7px;font-size:.94em}
+.trash-busy{position:absolute;inset:0;z-index:1;display:flex;align-items:center;justify-content:center;gap:11px;font-weight:600;background:color-mix(in srgb,var(--paper) 94%,transparent);cursor:progress}
+.trash-busy::before{content:'';width:16px;height:16px;border:2px solid var(--line);border-top-color:var(--blue);border-radius:50%;animation:spin .8s infinite linear}
+.trash-check{cursor:pointer}
+.trash-check input{flex:none}
+#trashPlan input{accent-color:var(--warn)}
+#trashPlan input[type=text]{max-width:200px}
+@media(max-height:700px){dialog:has(#trashPlan) .body{padding-block:12px}#trashPlan{gap:10px}.trash-targets{max-height:25vh}}
 .project-summary .icon{width:21px;height:21px;color:var(--blue)}
 .project-summary .project-text b{font-size:1.08em}
 .project-summary~p{overflow-wrap:anywhere}
