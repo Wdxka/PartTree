@@ -4,7 +4,7 @@
 const projectRemoved=id=>!!db?.removedProjects?.includes(id);
 const listedProjects=()=>db.projects.filter(p=>!projectRemoved(p.id));
 const projectLocation=p=>p.demo?'示例项目':p.branches.find(b=>b.id===p.work)?.path||p.branches.find(b=>b.path)?.path||'本地项目';
-const projectLabel=p=>`<span class="project-text grow"><b>${esc(p.name)}</b><small>${esc(projectLocation(p))}</small></span>`;
+const projectLabel=p=>`<span class="project-text grow"><b>${esc(p.name)}${p.remote?' · '+esc(remoteLabel(p)):''}</b><small>${esc(projectLocation(p))}</small></span>`;
 const removedProjectCount=()=>db.removedProjects?.length||0;
 function projectPicker(focusId){
  const active=proj();
@@ -21,7 +21,7 @@ function projectPicker(focusId){
  modal('切换项目',`<div id="projects" class="stack">${rows||'<p class="hint">项目列表为空，可恢复之前的项目或导入本地目录。</p>'}</div>`+
   (rows?'<small class="project-tip">右键、长按项目或点击 ··· 可从列表移除。</small>':''),
   (removed?btn('projectBin','已移除 ('+removed+')','restore','link small'):'')+
-  '<span class="grow"></span>'+(canMigrate()?btn('migrate','复制旧版项目','copy'):'')+btn('import','导入本地项目','file','primary'));
+  '<span class="grow"></span>'+(canMigrate()?btn('migrate','复制旧版项目','copy'):'')+btn('import','导入本地项目','file')+btn('remoteConnect','连接远端仓库','cloud','primary'));
  installProjectGestures($('projects'));
  if(focusId)Array.from($('projects').children).find(row=>row.dataset.project===focusId)?.querySelector('.project-more')?.focus();
 }
@@ -124,14 +124,14 @@ async function updateProjectList(p,restore){
 }
 
 function emptyWorkspace(){
- $('nav').replaceChildren();
+ $('nav').innerHTML='<button id="remoteNav" data-act="remoteConnect">'+icon('cloud')+'连接远端仓库</button>';
  $('switcher').innerHTML=`<button data-act="switch">${icon('box')}<span class="grow">切换项目</span>${icon('down')}</button>`;
  $('crumb').textContent='项目工作区';
  $('last').textContent='';$('last').onclick=null;$('last').title='';
  $('page').classList.remove('embedded');
  $('page').innerHTML=`<div class="empty-workspace">
   <div class="empty-symbol">${icon('file')}</div><h1>项目列表为空</h1>
-  <p class="hint">选择一个已移除的项目继续工作，或导入本机工程目录。</p>
-  <div class="row wrap">${btn('projectBin','已移除 ('+removedProjectCount()+')','restore')}${btn('import','导入本地项目','file','primary')}</div>
+  <p class="hint">连接 NAS 共享项目或普通 SW 文件夹，也可以导入本机工程。</p>
+  <div class="row wrap">${btn('remoteConnect','连接远端仓库','cloud','primary')}${btn('import','导入本地项目','file')}${removedProjectCount()?btn('projectBin','已移除 ('+removedProjectCount()+')','restore'):''}</div>
   ${previewEnabled()?btn('previewLocal','预览本机 SW 文件','eye','link'):''}</div>`
 }

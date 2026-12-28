@@ -11,7 +11,7 @@ using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Web.WebView2.Core;
 
 namespace PartTree {
-    sealed class Desktop : Form {
+    sealed partial class Desktop : Form {
         Store store;
         PreviewService preview;
         NasCollab collab;
@@ -42,7 +42,7 @@ namespace PartTree {
         EventWaitHandle wake;
         RegisteredWaitHandle wait;
         readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 30000 };
-        readonly System.Windows.Forms.Timer watchdog = new System.Windows.Forms.Timer { Interval = 150000 };
+        readonly System.Windows.Forms.Timer watchdog = new System.Windows.Forms.Timer { Interval = 210000 };
         void TraceTest(string message) {
             if(Program.Testing) File.AppendAllText(Path.Combine(Program.Home,"trace.txt"),DateTime.Now.ToString("HH:mm:ss.fff")+" "+message+"\r\n",Program.Utf);
         }
@@ -66,6 +66,7 @@ namespace PartTree {
                 Directory.CreateDirectory(share);
             }
             nas=new NasStore(share);
+            OpenRemotes();
             collab=new NasCollab(home,nas);
             outbox=new NasOutbox(home,account.UserId,store);
             ++nasGeneration;
@@ -89,11 +90,11 @@ namespace PartTree {
             var state=protection.State();
             if(web!=null&&web.CoreWebView2!=null)
                 web.CoreWebView2.PostWebMessageAsJson(Store.Json().Serialize(new {swState=state}));
-            if(state.warn && tray!=null)tray.ShowBalloonTip(5000,"SW 自动保存已停止",state.status,ToolTipIcon.Warning);
+            if(state.warn && tray!=null){remoteTipProject=null;tray.ShowBalloonTip(5000,"SW 自动保存已停止",state.status,ToolTipIcon.Warning);}
         }
         async void OnSwTimer(object sender,EventArgs e) {
             var owner=protection;
-            if(owner==null||!owner.Armed||working||swChecking||exiting||posting||inflight>0||authenticating||account.UserId<=0)return;
+            if(owner==null||!owner.Armed||working||swChecking||exiting||posting||inflight>remoteTransfers||authenticating||account.UserId<=0)return;
             swChecking=true;
             try {
                 bool update=await owner.Tick();
@@ -150,6 +151,7 @@ namespace PartTree {
             Shown += async delegate { await Init(); };
             FormClosing += OnClose;
             FormClosed += delegate {
+                StopRemotes();
                 if(preview!=null)preview.Dispose();
                 cadMonitor.Dispose();swWorker.Stop();swTimer.Dispose();
                 poll.Dispose(); watchdog.Dispose();
@@ -174,7 +176,7 @@ namespace PartTree {
             if(loginAttempt!=null) { e.Cancel=true;ExitNow();return; }
             if (minimize && tray != null) {
                 e.Cancel=true; Hide();
-                if (!trayTip) { trayTip=true; tray.ShowBalloonTip(2500,"PartTree 仍在运行","双击托盘图标恢复窗口，右键可完全退出。",ToolTipIcon.Info); }
+                if (!trayTip) { trayTip=true;remoteTipProject=null; tray.ShowBalloonTip(2500,"PartTree 仍在运行","双击托盘图标恢复窗口，右键可完全退出。",ToolTipIcon.Info); }
             } else if(inflight>0||swWorker.Writing) { e.Cancel=true; MessageBox.Show(this,"正在读取或写入文件，请稍后再关闭。","PartTree"); }
         }
         bool trayTip;
@@ -188,6 +190,12 @@ namespace PartTree {
             menu.Items.Add("完全退出",null,delegate { ExitNow(); });
             tray = new NotifyIcon { Icon = Icon, ContextMenuStrip=menu, Text="PartTree "+FeedbackStore.Version+" · NAS 测试版", Visible=true };
             tray.DoubleClick += delegate { Restore(); };
+            tray.BalloonTipClicked += delegate {
+                Restore();
+                var project=remoteTipProject;remoteTipProject=null;
+                if(!String.IsNullOrEmpty(project)&&account.UserId>0&&web!=null&&web.CoreWebView2!=null)
+                    web.CoreWebView2.PostWebMessageAsJson(Store.Json().Serialize(new {openRemote=project}));
+            };
             wake = new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\PartTree.Desktop.Show.V2");
             wait = ThreadPool.RegisterWaitForSingleObject(wake,delegate(object state,bool timed) { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)Restore); },null,Timeout.Infinite,false);
         }
@@ -236,7 +244,7 @@ namespace PartTree {
                     .Replace("__APP_VERSION__",FeedbackStore.Version)
                     .Replace("/*styles*/",Program.Text("ui.css"))
                     .Replace("/*preview*/",Program.Text("sw-preview.bridge.js"))
-                    .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("projects.js")+"\n"+Program.Text("nas.js")+"\n"+Program.Text("engineering.js")+"\n"+Program.Text("solidworks.js"))
+                    .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("projects.js")+"\n"+Program.Text("remotes.js")+"\n"+Program.Text("nas.js")+"\n"+Program.Text("engineering.js")+"\n"+Program.Text("solidworks.js"))
                     .Replace("/*testing*/",Program.Testing ? Program.Text("checks.js") : "")
                     .Replace("__TASKS__",Convert.ToBase64String(Program.Resource("Tasks.html")))
                     .Replace("__DEMO__",Convert.ToBase64String(Program.Resource("Demo.html")));
@@ -306,6 +314,7 @@ namespace PartTree {
             if(cmd!="signOut"&&store!=null&&account.UserId>0)
                 throw new IOException("切换账号前请先退出当前账号。");
             cadMonitor.Dispose();
+            StopRemotes();
             if(preview!=null){preview.Dispose();preview=null;}
             if(protection!=null){protection.Stop("");protection=null;SwChanged();}
             authenticating=true;
@@ -369,6 +378,7 @@ namespace PartTree {
             }
             if ((authenticating||account.UserId<1||store==null||feedback==null) &&
                 !(Program.Testing&&(cmd=="screen"||cmd=="finish")))throw new IOException("请先登录 GitHub。");
+            if(cmd.StartsWith("remote",StringComparison.Ordinal))return await RemoteCommand(cmd,msg);
             if(cmd.StartsWith("sw",StringComparison.Ordinal))return await SwCommand(cmd,msg);
             if(cmd=="collabRead") {
                 if(collab==null)throw new IOException("请重新登录。");
@@ -515,6 +525,7 @@ namespace PartTree {
                 string old=LegacyImport.Stage(legacy,root);
                 store=new Store(root);
                 gitVault=new GitVault(root,store){GitHubUser=account.Login};
+                OpenRemotes();
                 if(preview!=null)preview.Dispose();
                 preview=new PreviewService(home,store,gitVault);
                 outbox=new NasOutbox(home,account.UserId,store);
@@ -702,15 +713,20 @@ namespace PartTree {
         async void Message(object sender, CoreWebView2WebMessageReceivedEventArgs e) {
             if (exiting || e.Source!="about:blank") return;
             object id=null; object reply;
-            ++inflight;
+            bool counted=false;
             try {
                 var payload=Store.Json().Deserialize<Dictionary<string,object>>(e.WebMessageAsJson);
+                var command=Str(payload,"cmd");
+                // Read-only background polling must not suspend SW protection,
+                // sign-out or closing the window on a slow network.
+                counted=command!="remoteCheck"&&command!="remoteBrowse"&&command!="remoteBranches";
+                if(counted)++inflight;
                 if(Program.Testing) TraceTest("command "+Str(payload,"cmd"));
                 id=payload["id"];
                 var result=await Dispatch(payload);
                 reply = new { id, result };
             } catch(Exception ex) { reply=new { id, error=ex.Message }; }
-            finally { --inflight; }
+            finally { if(counted)--inflight; }
             if(!exiting && !IsDisposed) {
                 try { web.CoreWebView2.PostWebMessageAsJson(Store.Json().Serialize(reply)); }
                 catch(Exception ex) { Fail(ex); }

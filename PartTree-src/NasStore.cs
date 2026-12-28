@@ -123,16 +123,24 @@ namespace PartTree {
         internal static void CheckFiles(List<Store.Entry> files) {
             if(files==null||files.Count<1||files.Count>100000)throw new InvalidDataException("文件清单大小异常。");
             var unique=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var sizes=new Dictionary<string,long>(StringComparer.Ordinal);
             foreach(var e in files) {
                 if(e==null||String.IsNullOrWhiteSpace(e.p)||e.size<=0||e.size>(1L<<37)||e.p.Length>1024||
                    !unique.Add(e.p)||!Regex.IsMatch(e.p,@"\.(SLDPRT|SLDASM|SLDDRW)\z",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))
                     throw new InvalidDataException("共享清单中包含异常文件。");
                 RequireHash(e.h);
+                long size;
+                if(sizes.TryGetValue(e.h,out size)&&size!=e.size)throw new InvalidDataException("相同内容的文件大小相互矛盾。");
+                sizes[e.h]=e.size;
                 foreach(var part in e.p.Split('\\')) {
                     if(String.IsNullOrEmpty(part)||part.Length>255||part.EndsWith(".")||part.EndsWith(" ")||
                        part.IndexOfAny(Path.GetInvalidFileNameChars())>=0||Device.IsMatch(part))
                         throw new InvalidDataException("共享清单包含无效路径，已停止取出。");
                 }
+            }
+            foreach(var e in files){
+                for(var parent=Path.GetDirectoryName(e.p);!String.IsNullOrEmpty(parent);parent=Path.GetDirectoryName(parent))
+                    if(unique.Contains(parent))throw new InvalidDataException("共享清单中的文件与文件夹路径冲突。");
             }
         }
         Record GetRecord(string id) {
@@ -140,15 +148,17 @@ namespace PartTree {
             Validate(item);
             return item;
         }
-        public object List(bool verifyAll=true) {
+        public sealed class Row { public string id; public Record record; }
+        public sealed class Listing { public List<Row> rows; public int rejected; }
+        public Listing List(bool verifyAll=true) {
             // A manual refresh, or the first successful read after an outage,
             // verifies every descriptor. Polling reuses only unchanged entries.
             try { return ListCore(verifyAll); }
             catch { cache.Clear(); throw; }
         }
-        object ListCore(bool verifyAll) {
+        Listing ListCore(bool verifyAll) {
             Connect();
-            var rows=new List<object>();int rejected=0;
+            var rows=new List<Row>();int rejected=0;
             var next=new Dictionary<string,Cached>();
             if(HasDirectory(area)&&HasDirectory(records)) {
                 foreach(FileInfo f in new DirectoryInfo(records).EnumerateFiles("*.json",SearchOption.TopDirectoryOnly)) {
@@ -165,11 +175,11 @@ namespace PartTree {
                         }
                     }
                     next.Add(id,hit);
-                    rows.Add(new {id,record=hit.Value});
+                    rows.Add(new Row{id=id,record=hit.Value});
                 }
             }
             cache=next;
-            return new { rows, rejected };
+            return new Listing{rows=rows,rejected=rejected};
         }
         public string Publish(Store store,GitVault git,string project,string version,string key) {
             var state=Store.Json().Deserialize<GitVault.State>(store.Load());
@@ -209,17 +219,26 @@ namespace PartTree {
             Connect();Guard(area,true);
             return GetRecord(id);
         }
-        public string Take(Store store,string id,string target) {
-            Connect();Guard(area,true);Guard(objects,true);
-            var r=GetRecord(id);
+        internal List<Store.Entry> ReadManifest(Record r) {
+            Connect();Guard(area,true);
             var entries=Store.Json().Deserialize<List<Store.Entry>>(Read(manifests,r.key,MaxManifest));
             CheckFiles(entries);
             if(entries.Count!=r.count||entries.Sum(e=>e.size)!=r.bytes)throw new InvalidDataException("共享清单中的文件数或大小与版本不一致。");
+            return entries;
+        }
+        internal string ObjectFile(Store.Entry e) {
+            RequireHash(e.h);
+            Guard(area,true);Guard(objects,true);
+            var dir=Path.Combine(objects,e.h.Substring(0,2));
+            Guard(dir,true);
+            var obj=Path.Combine(dir,e.h);Guard(obj,false);
+            return obj;
+        }
+        public string Take(Store store,string id,string target) {
+            var r=Describe(id);
+            var entries=ReadManifest(r);
             return store.Restore(r.key,target,entries,(e,path)=>{
-                var dir=Path.Combine(objects,e.h.Substring(0,2));
-                Guard(dir,true);
-                var obj=Path.Combine(dir,e.h);Guard(obj,false);
-                using(var src=File.OpenRead(obj)) {
+                using(var src=File.OpenRead(ObjectFile(e))) {
                     if(src.Length!=e.size)throw new InvalidDataException("NAS 文件大小异常。");
                     using(var dst=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,131072))src.CopyTo(dst,131072);
                 }

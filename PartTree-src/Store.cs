@@ -45,7 +45,7 @@ namespace PartTree {
 
     // The renderer only gets opaque folder handles. All output paths are chosen
     // by the native picker and restores always go into a fresh subdirectory.
-    sealed class Store {
+    sealed partial class Store {
         public class Entry { public string p, h; public long size; }
         readonly string home, objects, manifests, index, registry;
         readonly Dictionary<string,string> roots;
@@ -202,7 +202,9 @@ namespace PartTree {
             return Changes(previous,key);
         }
         internal object Changes(string previous,string key) {
-            var files = Files(key);
+            return Changes(previous,key,Files(key));
+        }
+        internal object Changes(string previous,string key,List<Entry> files) {
             var old = Files(previous).ToDictionary(e => e.p, e => e.h);
             var changes = new List<object>();
             foreach(var f in files) {
@@ -219,7 +221,7 @@ namespace PartTree {
             if (roots.Values.Any(w => Inside(dest,w))) throw new IOException("请选在已登记的工作目录之外，以免副本被重复收录。");
             return dest;
         }
-        public string Restore(string key,string target,List<Entry> gitFiles=null, Action<Entry,string> externalCopy=null) {
+        public string Restore(string key,string target,List<Entry> gitFiles=null, Action<Entry,string> externalCopy=null,System.Threading.CancellationToken stop=default(System.Threading.CancellationToken)) {
             var dest = OutputFolder(target);
             var list = gitFiles ?? Files(key);
             if (list.Count == 0) throw new IOException("此版本没有文件。");
@@ -230,6 +232,7 @@ namespace PartTree {
             Directory.CreateDirectory(temp);
             try {
                 foreach(var entry in list) {
+                    stop.ThrowIfCancellationRequested();
                     var path = Path.GetFullPath(Path.Combine(temp,entry.p));
                     if (!path.StartsWith(DirPath(temp),StringComparison.OrdinalIgnoreCase) || entry.p.Contains(":") || Path.IsPathRooted(entry.p) || !Cad(entry.p))
                         throw new InvalidDataException("版本中存在无效路径。");
@@ -238,6 +241,7 @@ namespace PartTree {
                     else externalCopy(entry,path);
                     if (Digest(path) != entry.h) throw new IOException("副本校验失败。 " + entry.p);
                 }
+                stop.ThrowIfCancellationRequested();
                 Directory.Move(temp,final);
                 return final;
             } catch (Exception ex) { throw new IOException("取出未完成，原文件未改动。未完成的副本位于 " + temp + "。 " + ex.Message); }

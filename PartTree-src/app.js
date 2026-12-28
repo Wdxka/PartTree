@@ -1,6 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id), esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+ cloud:'M7 18H6a5 5 0 0 1-.7-9.95A7 7 0 0 1 18.7 9a4.5 4.5 0 0 1-.2 9H17M12 11v10m-4-4 4 4 4-4',
  eye:'M2 12C4 7 8 5 12 5s8 2 10 7c-2 5-6 7-10 7S4 17 2 12Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
  more:'M5 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M17 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0',
  restore:'M3 10a9 9 0 1 1 2 8M3 4v6h6M12 7v5l3 2',
@@ -36,6 +37,8 @@ const presets=['#225cba','#0f776c','#f2a654'].map((accent,i)=>({format:'PartTree
 let db, env, page='tree',selected='',filter='',focusFile='',query='',bookmarkOnly=false,err='',lastTime='',seq=0,pending=new Map(),busy=false,toastTimer,versionOfView=0,codeFiles=[],watching=false,collabBusy=false,collabLast=0;
 const rpc=(cmd,data={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});window.chrome.webview.postMessage({...data,cmd,id})});
 window.chrome.webview.addEventListener('message',e=>{
+ if(e.data.openRemote){run(()=>openRemoteNotice(e.data.openRemote));return}
+ if(e.data.remoteProgress){remoteProgress(e.data.remoteProgress);return}
  if(e.data.swState){receiveSw(e.data.swState);return}
  if(e.data.authStage){loginProgress(e.data.authStage,e.data.seconds);return}
  const {id,error,result,tick}=e.data;
@@ -43,7 +46,7 @@ window.chrome.webview.addEventListener('message',e=>{
   if(db&&!document.body.classList.contains('locked')&&!busy&&!saving&&!$('dialog').open){
    if(!watching)run(async()=>{
     if(proj()?.auto&&!proj().demo)await scan(true);
-    if(env&&!$('dialog').open){await serviceNas();await collabTick()}
+    if(env&&!$('dialog').open){run(()=>remoteTick());await serviceNas();await collabTick()}
    })
   }
   return
@@ -68,6 +71,7 @@ function modal(title,body,actions=''){
 }
 function closeModal(){
  if(!$('dialog').open)return;
+ if(!remoteClose())return;
  if(typeof disposePreview==='function')disposePreview();
  if($('dialog').querySelector('#mode'))skin(db.skin);
  $('dialog').close()
@@ -155,7 +159,7 @@ async function persist({localOnly=false}={}){
  }catch(e){if(saved)db=JSON.parse(saved);throw Error('保存失败。'+e.message)}
  finally{saving=false}
 }
-function collabEnabled(){return !!env?.nas&&!!proj()&&!proj().demo}
+function collabEnabled(){return !!env?.nas&&!!proj()&&!proj().demo&&!proj().remoteClone}
 function collabKey(p){if(!p)return '';if(!p.collabId)p.collabId=stableCollabId(p.name);return p.collabId}
 function collabPayload(){const p=proj(),main=p?.branches?.find(x=>x.id==='main');return p&&{project:collabKey(p),name:p.name,owner:ownerOf(p),head:main?.head||'',revision:p.collabRevision||0,tasks:JSON.stringify(p.tasks??null),reviews:JSON.stringify(p.reviews||[])}}
 // A reply may arrive after a switch, removal, login or address change.
@@ -265,10 +269,11 @@ function chromeUI(){
  document.querySelector('#rail [data-act=exit]').innerHTML=icon('exit');
  accountLabel();
  if(!p)return;
- $('switcher').innerHTML=`<button data-act="switch">${icon('box')}<div class="grow"><b class="ell">${esc(p.name)}</b><small>${p.demo?'示例项目':'本地项目'}</small></div>${icon('down')}</button>`;
+ $('switcher').innerHTML=`<button data-act="switch">${icon('box')}<div class="grow"><b class="ell">${esc(p.name)}</b><small>${p.demo?'示例项目':p.remote?'已绑定远端':'本地项目'}</small></div>${icon('down')}</button>`;
  const n=p.reviews.filter(r=>r.status==='待审核').length;
  const nav=['tree','file','meeting','check','tasks','sw','nas'];if(env.modules?.length)nav.push('modules');
  $('nav').innerHTML=nav.map(k=>`<button class="${page===k?'active':''}" data-act="${k}">${icon(k==='modules'?'box':k)}${sections[k]}${k==='nas'?'<span class="badge" id="queueBadge" hidden></span>':''}${k==='check'&&n?'<span class="badge">'+n+'</span>':''}</button>`).join('');
+ $('nav').insertAdjacentHTML('beforeend','<button id="remoteNav" data-act="remoteOpen"></button>');remoteBadge();
  document.querySelector('[data-act=demo]').innerHTML=icon('demo')+'操作演练';
  document.querySelector('[data-act=demo]').classList.toggle('active',page==='demo');
  document.querySelector('[data-act=settings]').innerHTML=icon('settings')+'设置';
@@ -438,13 +443,14 @@ const releaseChecks=[['model','模型已重建，特征树和材料无错误'],[
 function details(){
  const c=current(),p=proj(),b=branch(c.b),r=p.reviews.find(r=>r.ref===c.id),pub=p.releases.find(r=>r.ref===c.id);
  const foot=(p.demo?btn('demo','操作演练','demo'):btn('copy','取出副本','copy'))+
- (c.b==='main'?btn('check','审核与发布','tag','primary'):r?.status==='待审核'?btn('check','查看审核','check','primary'):!r&&!c.auto?btn('apply','申请合并','merge','primary'):btn('file','版本文件','file','primary'));
+ (b.tracking?btn('new','创建工作副本','tree','primary'):c.b==='main'?btn('check','审核与发布','tag','primary'):r?.status==='待审核'?btn('check','查看审核','check','primary'):!r&&!c.auto?btn('apply','申请合并','merge','primary'):btn('file','版本文件','file','primary'));
  $('detail').innerHTML=`<div class="dhead row between"><h3 class="mono">${esc(c.id)}</h3><button class="icon-btn marker ${p.bookmarks?.includes(c.id)?'marked':''}" data-act="toggleBookmark" aria-pressed="${!!p.bookmarks?.includes(c.id)}" title="${p.bookmarks?.includes(c.id)?'取消关键节点':'标为关键节点'}">${icon('tag')}关键节点</button>${btn('meetingOpen','版本对比','meeting','link small',c.id)}</div><div class="scroll padded">
  <div class="row wrap">${tag(b.name,'','tree')}${r?tag(r.status,r.status==='已合入'?'good':'amber'):''}${pub?tag(pub.name,'good','tag'):''}</div>
  <h2>${esc(c.title)}</h2><small>${esc(c.user)}　·　${new Date(c.time).toLocaleString('zh-CN',{hour12:false})}</small>
  ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+'<div class="row wrap">'+(previewEnabled()?btn('previewVersion','模型预览','eye','small link'):'')+btn('nasShare','共享此版本到 NAS','nas','small link')+'</div>'}
  ${fact('来源版本',c.parents.join(' + ')||'初始快照')}${fact('文件总量',c.count+' 个　·　'+size(c.bytes))}
  ${c.engineering?`<div class="engineering-detail"><b>工程变更</b><div class="row wrap">${tag(engineeringLabel(engineeringTypes,c.engineering.type),'','check')}${tag('影响 '+engineeringLabel(engineeringImpacts,c.engineering.impact),c.engineering.impact==='high'?'amber':'gray')}${tag(engineeringLabel(engineeringChecks,c.engineering.verification),c.engineering.verification==='verified'?'good':'amber')}</div>${c.engineering.reason?'<small>变更原因　'+esc(c.engineering.reason)+'</small>':''}${c.engineering.scope?'<small>影响范围　'+esc(c.engineering.scope)+'</small>':''}${c.engineering.evidence?'<small>验证方法　'+esc(c.engineering.evidence)+'</small>':''}</div>`:''}
+ ${remoteOriginDetail(c)}
  ${c.received?'<div class="engineering-detail"><b>NAS 接收来源</b><small>'+esc(c.received.project+' · '+c.received.branch+' · '+c.received.version)+'</small><small>共享署名　'+esc(c.received.author)+'</small><small>来源 Git　'+esc(c.received.oid.slice(0,12))+'</small></div>':''}
  ${c.resolved?'<div class="engineering-detail"><b>人工整理 · '+esc(c.resolved.main)+' + '+esc(c.resolved.version)+'</b>'+Object.entries(c.resolved.choices).map(([file,v])=>'<small>'+esc(file+' · '+resolutionLabels[v])+'</small>').join('')+'</div>':''}
  ${c.sharedChecks?.length?'<div class="engineering-detail"><b>共用件处理记录</b>'+c.sharedChecks.map(x=>'<small>'+esc(x.file+' · '+impactLabels[x.mode]+' · '+x.names.join('、'))+'</small>').join('')+'</div>':''}
@@ -503,10 +509,11 @@ function codeChanges(p,changes){
  const known=new Set(p.codes.map(c=>fileKey(c.p)));
  for(const x of changes)if(!known.has(fileKey(x.p))&&x.op!=='移除'){p.codes.push({p:x.p,id:'PT-'+uid(),code:''});known.add(fileKey(x.p))}
 }
-function nextId(main=false){
- const items=proj().commits.filter(c=>c.id.startsWith(main?'R':'S'));return (main?'R':'S')+String(Math.max(0,...items.map(c=>+c.id.slice(1)))+1).padStart(2,'0')
+function nextId(main=false,p=proj()){
+ const items=p.commits.filter(c=>c.id.startsWith(main?'R':'S'));return (main?'R':'S')+String(Math.max(0,...items.map(c=>+c.id.slice(1)))+1).padStart(2,'0')
 }
 function addReview(c){
+ if(branch(c.b).tracking)throw Error('请从远端版本创建工作副本，核对后再提交审核。');
  if(c.auto||c.b==='main'||proj().reviews.some(r=>r.ref===c.id))throw Error('只能为未送审的手动分支版本发起申请。');
  proj().reviews.push({id:uid(),ref:c.id,base:c.base||branch(c.b).base,status:'待审核',time:now()})}
 function addCommit(data,title,auto,apply){
@@ -561,7 +568,7 @@ async function importOK(){
  })
 }
 function selectWork(){
- const p=proj();return field('工作分支',`<select id="work">${p.branches.slice(1).map(b=>`<option value="${b.id}" ${b.id===p.work?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`)
+ const p=proj();return field('工作分支',`<select id="work">${p.branches.slice(1).filter(b=>!b.tracking).map(b=>`<option value="${b.id}" ${b.id===p.work?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`)
 }
 async function beginCommit(){
  const p=proj(),b=work(),last=byId(b.head);
@@ -704,6 +711,7 @@ async function action(a,id){
  if(a==='signIn'||a==='browserLogin')return loginGitHub(a==='browserLogin');
  if(!db||document.body.classList.contains('locked'))return;
  if(a==='account'||a==='signOut'||a.startsWith('feedback'))return communityAction(a,id);
+ if(a.startsWith('remote'))return remoteAction(a,id);
  if(a.startsWith('preview'))return previewAction(a,id);
  switch(a){
  case 'cancel':return closeModal();
@@ -755,8 +763,8 @@ async function action(a,id){
  case 'githubPush':{
   const p=proj();await rpc('githubSet',{project:p.id,remote:$('githubRemote').value});closeModal();await wait('正在推送 GitHub 分支和标签…',()=>rpc('githubPush',{project:p.id}));toast('GitHub 分支和正式版标签已同步。');break;
  }
- case 'switchWork':modal('切换工作分支','<p class="hint">切换后将检查所选分支的工作目录。其他目录保持原样，主线通过审核更新。</p>'+p.branches.slice(1).map(b=>{const s=branchWorkStatus(p,b);return `<button data-act="activateWork" data-id="${esc(b.id)}" class="option ${b.id===p.work?'chosen':''}"><div class="grow"><b>${esc(b.name)}　·　${esc(b.head)}</b><small>${esc(b.path||'示例分支')}　·　${s.count} 个本地版本</small><small>${s.stale?'主线已更新':'基于当前主线'}${s.pending?' · 待审核 '+s.pending+' 项':''}${s.autos?' · 待整理 '+s.autos+' 个':''}</small></div>${icon(b.id===p.work?'ok':'right')}</button>`}).join(''),btn('cancel','取消'));break;
- case 'activateWork':p.work=id;await persist();closeModal();resetView();render();break;
+ case 'switchWork':modal('切换工作分支','<p class="hint">切换后将检查所选分支的工作目录。其他目录保持原样，主线通过审核更新。</p>'+p.branches.slice(1).filter(b=>!b.tracking).map(b=>{const s=branchWorkStatus(p,b);return `<button data-act="activateWork" data-id="${esc(b.id)}" class="option ${b.id===p.work?'chosen':''}"><div class="grow"><b>${esc(b.name)}　·　${esc(b.head)}</b><small>${esc(b.path||'示例分支')}　·　${s.count} 个本地版本</small><small>${s.stale?'主线已更新':'基于当前主线'}${s.pending?' · 待审核 '+s.pending+' 项':''}${s.autos?' · 待整理 '+s.autos+' 个':''}</small></div>${icon(b.id===p.work?'ok':'right')}</button>`}).join(''),btn('cancel','取消'));break;
+ case 'activateWork':if(!branch(id)||branch(id).tracking||id==='main')throw Error('请选择本机工作分支。');p.work=id;await persist();closeModal();resetView();render();break;
  case 'preset':setSkinFields(presets[id]);break;
  case 'skinIn':{const s=await rpc('skinIn');if(s)setSkinFields(JSON.parse(s));break}
  case 'skinOut':if(await rpc('skinOut',{value:JSON.stringify(formSkin(),null,2)}))$('formerr').textContent='已导出皮肤文件。';break;
@@ -774,7 +782,7 @@ async function action(a,id){
  case 'openModules':await rpc('openModules');break;
  case 'moduleOpen':await openModule(id);break;
  case 'folder':await rpc('openDir',{token:branch(id).token});break;
- case 'refresh':await scan(false);break;
+ case 'refresh':await scan(false);if(p.remote)await remoteCheck(p);break;
  case 'commit':await beginCommit();break;
  case 'sendCommit':case 'onlyCommit':await commitOK(a==='sendCommit');break;
  case 'node':selected=id;graph();break;

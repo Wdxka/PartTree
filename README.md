@@ -2,7 +2,17 @@
 
 面向小型机械设计团队的 Windows 桌面版本管理工具。PartTree 在本机保存 SolidWorks 零件、装配体和工程图的内容快照，用 Git 记录版本关系，通过普通 Windows 共享目录传递工程文件。NAS 只存储文件，无需常驻服务。
 
-**0.8.0 测试版** · [使用说明](PartTree-NAS-试用说明.md) · [SW 模型预览 MOD](PartTree-src/mods/sw-preview/) · [20 轮机械工程改进记录](PartTree-20轮工程优化记录.md) · [扩展模块](PartTree-模块扩展说明.md) · [皮肤方案](皮肤方案/)
+**0.9.0 测试版** · [使用说明](PartTree-NAS-试用说明.md) · [SW 模型预览 MOD](PartTree-src/mods/sw-preview/) · [20 轮机械工程改进记录](PartTree-20轮工程优化记录.md) · [扩展模块](PartTree-模块扩展说明.md) · [皮肤方案](皮肤方案/)
+
+## 直接连接 NAS 与 GitHub
+
+在空工作区或「切换项目」中点 **连接远端仓库**，选择 PartTree 共享项目及分支，或直接选普通 SW 文件夹。已有本机项目可点左侧「远端仓库」绑定。支持自定义 UNC 路径与映射盘。
+
+可填写机械项目自己的 GitHub 仓库和分支。客户端按同一提交读取 `version.json` 与 `manifest.json`，对比上次拉取的文件清单。CAD 文件从 NAS 取得。留空时直接检查 NAS。详见[连接与更新步骤](PartTree-NAS-试用说明.md#连接远端仓库)。
+
+默认每 30 秒检查，有变化先提醒。确认拉取或开启项目级自动拉取后，更新写入独立的「NAS 远端」分支。可以先对比、预览，再新建工作副本。主线和正在编辑的图纸保持原样。
+
+## 查看模型与管理项目
 
 在「项目文件」点「预览」，或在版本详情点「模型预览」。通过窗口顶部菜单切换历史版本，可以直接查看同一个零件、装配体或工程图。「设计评审」的变更清单可一键切换基准版与评审版。切换预览不会改变工作分支。也可以从「扩展模块」选择本机文件。
 
@@ -39,7 +49,7 @@ Windows x64 需要 .NET Framework 4.8、Microsoft Edge WebView2 Runtime 和带 G
 git clone https://github.com/Wdxka/PartTree.git
 Set-Location PartTree
 .\PartTree-src\build.ps1 -Release
-.\PartTree-NAS-0.8.0.exe
+.\PartTree-NAS-0.9.0.exe
 ```
 
 首次构建会从 NuGet 下载指定版本的 WebView2 SDK 并核对 SHA-256。EXE 已嵌入界面与 SDK 组件，目标电脑仍需上述运行环境。第三方许可见「设置 → 组件许可」。
@@ -54,7 +64,7 @@ Set-Location PartTree
 .\PartTree-src\Test-Desktop.ps1 -Release
 ```
 
-常规测试使用合成文件、模拟 GitHub 账号和本地共享目录。已安装 SW 2024 教程样例、缩略图组件及 64 位 eDrawings 的电脑还可运行 `.\PartTree-src\mods\sw-preview\Test-Preview.ps1`。此项可选测试会复制教程文件，验证视角、切页和历史版本，并回读源文件的校验值。
+常规测试使用合成文件、模拟 GitHub 账号和本地共享目录。远端测试使用本机真实 Git 提交生成版本文件，模拟 GitHub 接口、更新和离线状态，不连接真实设计仓库。已安装 SW 2024 教程样例、缩略图组件及 64 位 eDrawings 的电脑还可运行 `.\PartTree-src\mods\sw-preview\Test-Preview.ps1`。此项可选测试会复制教程文件，验证视角、切页和历史版本，并回读源文件的校验值。
 
 ## 本地打包
 
@@ -68,6 +78,8 @@ Set-Location PartTree
 - [快速反馈](https://github.com/Wdxka/PartTree/issues) 会在确认后用当前账号公开提交 Issue。请勿写入内部资料。
 
 ## 多人任务与审核同步
+
+从远端新建的本机项目默认只订阅 CAD 版本，不会向原有团队地址发送任务或审核记录。已有项目绑定时保留原协作配置。
 
 自 0.7.0 起，PartTree 在 NAS 的 `PartTree-v1/collaboration` 下保存任务和审核协作状态。客户端每 30 秒读取一次，也可手动刷新。任务、负责人、截止时间、审核状态和操作人都会绑定到项目及当前主线提交。断网时写入本机协作队列，联网后按修订号补传。多人同时修改时会提示先刷新，不会静默覆盖。
 

@@ -17,7 +17,7 @@ namespace PartTree {
             public string b {get;set;} public string user {get;set;} public string time {get;set;}
             public string[] parents {get;set;} public bool auto {get;set;} public string @base {get;set;}
         }
-        public class Branch { public string id {get;set;} public string head {get;set;} public string name {get;set;} }
+        public class Branch { public bool tracking {get;set;} public string id {get;set;} public string head {get;set;} public string name {get;set;} }
         public class Code { public string p {get;set;} public string id {get;set;} public string code {get;set;} }
         public class Release {
             public string name {get;set;} public string @ref {get;set;} public string time {get;set;}
@@ -35,6 +35,7 @@ namespace PartTree {
             public string previous {get;set;} public string owner {get;set;} public string actor {get;set;} public string time {get;set;}
         }
         public class Project {
+            public string work {get;set;}
             public string name {get;set;}
             public string id {get;set;} public bool demo {get;set;}
             public string owner {get;set;} public Handoff[] ownerHistory {get;set;}
@@ -206,6 +207,13 @@ namespace PartTree {
         void CheckOperator(Project old,Project p) {
             // Legacy import is lossless. Apply identity checks to new actions on
             // an existing project, without rewriting earlier authors or tags.
+            var tracked=new HashSet<string>(p.branches.Where(b=>b.tracking).Select(b=>b.id));
+            if(tracked.Contains("main")||tracked.Contains(p.work))
+                throw new IOException("远端跟踪分支不能用作主线或工作目录。");
+            if(old!=null&&old.branches.Any(b=>b.tracking!=tracked.Contains(b.id)))
+                throw new IOException("既有分支的只读状态不能改写。");
+            if(p.commits.Any(c=>c.auto&&tracked.Contains(c.b)))
+                throw new IOException("远端跟踪分支不允许自动记录工作目录。");
             if(String.IsNullOrEmpty(GitHubUser)||old==null)return;
             CheckCodes(old,p);
             var owner=LocalOwner(old.owner);
@@ -233,7 +241,7 @@ namespace PartTree {
             for(int i=0;i<reviews.Length;i++) {
                 var r=reviews[i];
                 if(i>=prior.Length){
-                    if(r.status!="待审核"||!p.commits.Any(c=>c.id==r.@ref&&c.b!="main"&&!c.auto))
+                    if(r.status!="待审核"||!p.commits.Any(c=>c.id==r.@ref&&c.b!="main"&&!c.auto&&!tracked.Contains(c.b)))
                         throw new IOException("请从工作分支的手动版本发起审核。");
                     continue;
                 }

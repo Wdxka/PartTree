@@ -253,3 +253,40 @@ dialog[aria-busy=true] .actions{cursor:progress}
 @media(max-width:1080px),(max-height:730px){.swLayout,.swCards{gap:12px}.swCurrent,.swCard{padding:15px}.swCard{gap:9px}.swCard h2{margin:0;font-size:1.23em}.swButtons button{padding-inline:9px}.swDocIcon{padding:12px}.swCard p{line-height:1.55}}
 @media(max-height:800px){#rail #nav button,#rail .lower button{padding-block:8px}#rail .lower{margin:6px 0}}
 @media(max-height:680px){#rail #nav button,#rail .lower button{padding-block:5px}#rail .brand{margin-block:11px}#rail .navtitle{padding-top:7px}}
+/* Repository connection and file-level updates use the active skin. */
+#rail #remoteNav{gap:8px}
+.remote-badge{font-size:11px;line-height:1.6;padding:1px 6px;border-radius:6px;background:#294567;color:#bee2ff;margin-left:auto;white-space:nowrap}
+.remote-badge.attention{background:#503921;color:#ffdb97}
+dialog:has(.remote-panel){width:min(640px,92vw)}
+.remote-panel,.remote-summary,.remote-current,.remote-diff,.remote-gh{display:flex;flex-direction:column;gap:12px}
+.remote-panel{gap:17px}
+.remote-panel .hint .icon{vertical-align:-3px;margin-right:4px}
+.remote-kinds,.remote-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.remote-kinds button{padding:14px;gap:10px;justify-content:flex-start;text-align:left;white-space:normal}
+.remote-kinds button>span{flex:1;min-width:0}
+.remote-kinds button>.icon:first-child{width:23px;height:23px}
+.remote-kinds button[aria-pressed=true]{background:var(--pale);border-color:var(--blue);color:var(--blue)}
+.remote-kinds small,.remote-options small{display:block;margin-top:4px}
+.remote-address{align-items:flex-end;gap:8px}
+.remote-address button{min-height:39px}
+.remote-fields{grid-template-columns:2fr 1fr}
+.remote-gh,.remote-summary,.remote-current{padding:15px 16px;background:var(--sub);border:1px solid var(--line);border-radius:9px}
+.remote-summary,.remote-current{gap:7px}
+.remote-files{border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:min(29vh,260px);overscroll-behavior:contain}
+.remote-files>.row{padding:8px 12px;font-size:.95em}
+.remote-files>.row+.row{border-top:1px solid var(--line)}
+.remote-files>button{margin:6px 12px}
+.remote-options{border-bottom:1px solid var(--line);padding-bottom:14px}
+.remote-warning,#remoteProgress{padding:10px 12px;border-radius:7px;background:var(--pale);color:var(--blue)}
+.remote-warning{background:color-mix(in srgb,var(--amber) 9%,var(--paper));color:var(--amber)}
+#remoteProgress{position:sticky;top:0;z-index:1}
+#remoteProgress:before{content:"";display:inline-block;width:11px;height:11px;vertical-align:-1px;margin-right:7px;border:2px solid currentColor;border-right-color:transparent;border-radius:100%;animation:remote-spin .9s linear infinite}
+@keyframes remote-spin{to{transform:rotate(360deg)}}
+@media(max-height:780px){
+ .remote-panel{gap:11px}.remote-kinds button,.remote-gh,.remote-summary,.remote-current{padding:10px 13px}
+ .remote-gh,.remote-current,.remote-diff{gap:8px}
+}
+@media(max-width:1160px){#rail #remoteNav{padding-inline:8px;gap:6px}.remote-badge{font-size:10px;padding-inline:4px}}
+@media(max-width:990px){#rail #remoteNav{font-size:13px;padding-inline:5px;gap:5px}}
+#toast button{background:transparent;border:0;padding:0 0 0 12px;color:#bddbff;text-decoration:underline;font-size:inherit}
+#toast button:hover{color:white}
