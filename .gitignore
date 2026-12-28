@@ -16,6 +16,16 @@
 !/PartTree-src/*.css
 !/PartTree-src/*.html
 !/PartTree-src/app.manifest
+!/PartTree-src/mods/
+/PartTree-src/mods/*
+!/PartTree-src/mods/sw-preview/
+/PartTree-src/mods/sw-preview/*
+!/PartTree-src/mods/sw-preview/*.cs
+!/PartTree-src/mods/sw-preview/*.js
+!/PartTree-src/mods/sw-preview/index.html
+!/PartTree-src/mods/sw-preview/manifest.json
+!/PartTree-src/mods/sw-preview/*.ps1
+!/PartTree-src/mods/sw-preview/README.md
 !/皮肤方案/
 /皮肤方案/*
 !/皮肤方案/工程蓝.json

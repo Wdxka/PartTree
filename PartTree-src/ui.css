@@ -124,6 +124,50 @@ button.remove-confirm:hover{background:#a12335;color:white}
 .table.filetable td,.table.filetable th{padding:12px}
 .table.filetable .link{white-space:normal;overflow-wrap:anywhere;text-align:left;max-width:12em}
 .table.filetable .fileline span{min-width:0;overflow-wrap:anywhere}
+.file-actions{gap:6px}
+.preview-card{display:flex;flex-direction:column;gap:12px;flex:none}
+.preview-card h2{font-size:1.13em}
+.preview-mark{display:grid;place-items:center;width:44px;height:44px;background:var(--pale);color:var(--blue);border-radius:10px}
+.preview-mark .icon{width:25px;height:25px}
+dialog:has(#previewPane){width:min(1220px,95vw);height:min(860px,92vh);max-width:96vw}
+dialog:has(#previewPane) .dhead{padding:13px 18px;gap:16px}
+dialog:has(#previewPane) .dhead h2{flex:none}
+#previewRevision{max-width:min(580px,65vw);padding:6px 10px;font-size:.94em}
+#previewPair{display:flex;gap:4px;padding:3px;background:var(--sub);border:1px solid var(--line);border-radius:9px}
+#previewPair button{background:transparent;border-color:transparent;color:var(--muted);padding:5px 14px}
+#previewPair button:hover{color:var(--blue)}
+#previewPair button[aria-pressed=true]{background:var(--paper);border-color:var(--line);color:var(--blue);font-weight:600}
+#meetingDiff [data-act=previewChange]{display:flex;padding:4px 0 0;gap:4px}
+dialog:has(#previewPane) .dhead .preview-spacer{flex:.35}
+dialog:has(#previewPane) .body{padding:0;flex:1;overflow:hidden}
+#previewPane{display:grid;grid-template-columns:clamp(220px,24vw,300px) minmax(0,1fr);height:100%;flex:1;min-height:0}
+#previewPane.local-only{grid-template-columns:minmax(0,1fr)}
+.preview-browser,.preview-viewer{min-width:0;min-height:0;display:flex;flex-direction:column}
+.preview-browser{border-right:1px solid var(--line);background:var(--sub)}
+.preview-tools{display:grid;gap:10px;padding:14px;border-bottom:1px solid var(--line);flex:none}
+.preview-tools input,.preview-tools select{font-size:.94em;width:100%;padding:7px 10px}
+#previewFiles{padding:9px 4px 9px 10px}
+#previewFiles button{background:none;display:flex;align-items:center;border-color:transparent;width:100%;text-align:left;padding:10px;gap:10px;margin-bottom:4px}
+#previewFiles button:hover{background:var(--paper);border-color:var(--line)}
+#previewFiles button[aria-current=true]{background:var(--pale);border-color:var(--blue);color:var(--blue)}
+#previewFiles b,#previewFiles small{display:block}
+#previewFiles b{font-size:.96em;font-weight:600}
+#previewFiles small{margin-top:4px;font-size:.86em}
+.preview-head,.preview-foot{padding:12px 17px;flex:none}
+.preview-head{border-bottom:1px solid var(--line)}
+.preview-head h3{margin-bottom:4px}
+.preview-head small{font-size:.86em}
+#previewOrigin{color:var(--blue);font-weight:500}
+#previewFrame{flex:1;min-height:0;overflow:hidden;background:var(--sub)}
+.preview-foot{padding-block:11px;border-top:1px solid var(--line)}
+#previewStatus{overflow-wrap:anywhere}
+@media(max-width:1010px){
+ #previewPane:not(.local-only){grid-template-columns:214px minmax(0,1fr)}
+ .preview-head{gap:8px;padding:11px}
+ .preview-head button{font-size:13px;padding-inline:8px}
+ .preview-head .row{flex-wrap:wrap;gap:2px 8px}
+ #previewFiles button{padding-inline:6px;gap:6px}
+}
 .commit .tags{overflow:hidden;gap:5px}.commit .tag{min-width:0}.commit .tag .ell{min-width:0}
 .commit .tags .tag:nth-of-type(2){flex-shrink:2}
 .toolbar:has(#query){gap:7px}

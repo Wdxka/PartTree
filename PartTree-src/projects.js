@@ -132,5 +132,6 @@ function emptyWorkspace(){
  $('page').innerHTML=`<div class="empty-workspace">
   <div class="empty-symbol">${icon('file')}</div><h1>项目列表为空</h1>
   <p class="hint">选择一个已移除的项目继续工作，或导入本机工程目录。</p>
-  <div class="row wrap">${btn('projectBin','已移除 ('+removedProjectCount()+')','restore')}${btn('import','导入本地项目','file','primary')}</div></div>`
+  <div class="row wrap">${btn('projectBin','已移除 ('+removedProjectCount()+')','restore')}${btn('import','导入本地项目','file','primary')}</div>
+  ${previewEnabled()?btn('previewLocal','预览本机 SW 文件','eye','link'):''}</div>`
 }

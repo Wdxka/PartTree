@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>SW 模型预览</title>
+<style>
+*{box-sizing:border-box}
+:root{--paper:white;--bg:#f2f5f9;--line:#dae2ed;--ink:#182b47;--muted:#526982;--blue:#225cba;--fs:14px}
+:root.dark{--paper:#192332;--bg:#111923;--line:#364357;--ink:#f2f6fd;--muted:#afbdd3}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;color:var(--ink);font:var(--fs)/1.55 'Segoe UI','Microsoft YaHei UI',sans-serif;user-select:none}
+body{background:radial-gradient(circle at center,var(--paper),var(--bg))}
+[hidden]{display:none!important}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:middle}
+#screen{position:absolute;inset:0;overflow:hidden;touch-action:none;cursor:grab;background:white}
+#screen.drag{cursor:grabbing}
+#picture{position:absolute;top:0;left:0;transform-origin:0 0;pointer-events:none}
+#tools{position:absolute;bottom:15px;left:50%;transform:translateX(-50%);display:flex;gap:2px;align-items:center;padding:5px;background:var(--paper);box-shadow:0 4px 18px #142b4d1c;border:1px solid var(--line);border-radius:11px}
+button{font:inherit;border:0;background:none;color:inherit;padding:7px 10px;border-radius:7px;display:flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;white-space:nowrap}
+button:hover,button[aria-pressed=true]{color:var(--blue);background:color-mix(in srgb,var(--blue) 10%,transparent)}
+button:focus-visible{outline:2px solid var(--blue)}
+button:disabled{opacity:.5;cursor:default}
+#level{font:600 .9em 'Segoe UI',sans-serif;min-width:58px;text-align:center;font-variant-numeric:tabular-nums}
+.sep{height:20px;width:1px;margin:0 5px;background:var(--line)}
+#guide{position:absolute;top:14px;left:16px;right:16px;display:flex;justify-content:space-between;gap:8px;pointer-events:none;color:var(--muted);font-size:.88em}
+#guide span{border:1px solid var(--line);border-radius:6px;background:var(--paper);padding:4px 9px;white-space:nowrap}
+#fallback{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;gap:9px;padding:30px}
+#symbol{display:grid;place-items:center;width:64px;height:64px;color:var(--blue);background:color-mix(in srgb,var(--blue) 10%,var(--paper));border-radius:18px;margin-bottom:10px}
+#symbol svg{width:34px;height:34px}
+#symbol.loading svg{animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+h2,p{margin:0;max-width:30em;overflow-wrap:anywhere}
+h2{font-size:1.23em}p{color:var(--muted);line-height:1.75}
+@media(max-width:570px){#guide span+span{display:none}#tools button{padding:7px}#tools button span{display:none}}
+</style></head><body>
+<div id="screen" hidden tabindex="0" aria-label="已保存的预览图，滚轮缩放，拖动平移，双击适合窗口"><img id="picture" draggable="false" alt="SolidWorks 文件预览图"></div>
+<div id="guide" hidden><span id="resolution"></span><span>滚轮缩放　拖动平移　双击复位</span></div>
+<div id="tools" hidden role="toolbar" aria-label="预览图操作">
+<button id="minus" aria-label="缩小" title="缩小 (−)"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+<button id="level" title="按原始尺寸显示">100%</button>
+<button id="plus" aria-label="放大" title="放大 (+)"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+<div class="sep"></div>
+<button id="fit" title="完整显示保存的预览图 (F)" aria-label="适合窗口"><svg viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5M8 9h8v6H8z"/></svg><span>适合</span></button>
+<button id="focus" title="放大到图像主体 (C)" aria-label="聚焦主体"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m10 6h-4m-6 10v-4M2 12h4"/></svg><span>聚焦</span></button>
+</div>
+<div id="fallback"><div id="symbol"></div><h2 id="title">SW 模型预览</h2><p id="description">请在 PartTree 的「扩展模块」中打开此预览。</p></div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),viewport=$('screen'),img=$('picture');
+const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
+let channel,testing=false,sequence=0,revision=0,scale=1,x=0,y=0,snap='fit',bounds,drag=null;
+const icons={box:'m12 2 9 5v10l-9 5-9-5V7z M3 7l9 5 9-5M12 12v10M7.5 4.5l9 5',image:'M3 4h18v16H3z M3 16l5-5 4 4 3-3 6 6 M14 8h2',loading:'M21 12a9 9 0 1 1-9-9'};
+function showMessage(type,title,text){
+ viewport.hidden=$('tools').hidden=$('guide').hidden=true;
+ $('fallback').hidden=false;
+ $('symbol').className=type;
+ $('symbol').innerHTML='<svg viewBox="0 0 24 24"><path d="'+icons[type]+'"/></svg>';
+ $('title').textContent=title;$('description').textContent=text;
+ if(type!=='loading')channel.postMessage({sequence,state:type==='box'?'empty':'error'})
+}
+function transform(){
+ const width=img.naturalWidth*scale,height=img.naturalHeight*scale;
+ const sx=Math.min(48,width*.3),sy=Math.min(48,height*.3);
+ x=clamp(x,sx-width,innerWidth-sx);y=clamp(y,sy-height,innerHeight-sy);
+ img.style.transform='translate('+x+'px,'+y+'px) scale('+scale+')';
+ $('level').textContent=Math.round(scale*100)+'%';
+ $('fit').setAttribute('aria-pressed',String(snap==='fit'));
+ $('focus').setAttribute('aria-pressed',String(snap==='focus'));
+ $('plus').disabled=scale>=10;$('minus').disabled=scale<=.05;
+ if(testing)channel.postMessage({sequence,zoom:scale})
+}
+// Estimate the occupied area only for the optional focus view. "Fit" always
+// preserves the full image, including drawing borders and title blocks.
+function contentRect(){
+ const w=img.naturalWidth,h=img.naturalHeight;
+ const full={cx:w/2,cy:h/2,w,h};
+ try{
+  const c=document.createElement('canvas'),r=Math.min(1,400/Math.max(w,h));
+  c.width=Math.ceil(w*r);c.height=Math.ceil(h*r);
+  const ctx=c.getContext('2d',{willReadFrequently:true});
+  ctx.drawImage(img,0,0,c.width,c.height);
+  const d=ctx.getImageData(0,0,c.width,c.height).data;
+  let left=c.width,right=0,top=c.height,bottom=0;
+  for(let j=0;j<c.height;j++)for(let i=0;i<c.width;i++){
+   const k=(j*c.width+i)*4;
+   if(Math.abs(d[k]-d[0])+Math.abs(d[k+1]-d[1])+Math.abs(d[k+2]-d[2])<35)continue;
+   left=Math.min(left,i);right=Math.max(right,i);top=Math.min(top,j);bottom=Math.max(bottom,j)
+  }
+  if(right-left<5||bottom-top<5)return full;
+  return {cx:(left+right+1)/(2*r),cy:(top+bottom+1)/(2*r),w:(right-left+6)/r,h:(bottom-top+6)/r}
+ }catch{return full}
+}
+function center(mode){
+ if(viewport.hidden||!bounds)return;
+ const b=mode==='focus'?bounds:{w:img.naturalWidth,h:img.naturalHeight,cx:img.naturalWidth/2,cy:img.naturalHeight/2};
+ scale=mode==='actual'?1:clamp(Math.min((innerWidth-38)/b.w,(innerHeight-124)/b.h),.05,mode==='focus'?3:1.6);
+ x=innerWidth/2-b.cx*scale;y=innerHeight/2-10-b.cy*scale;snap=mode;transform()
+}
+function zoom(factor,cx=innerWidth/2,cy=innerHeight/2){
+ if(viewport.hidden)return;
+ const next=clamp(scale*factor,.05,10);
+ x=cx-(cx-x)*next/scale;y=cy-(cy-y)*next/scale;scale=next;snap='';transform()
+}
+function stopDrag(){drag=null;viewport.classList.remove('drag')}
+viewport.onpointerdown=e=>{
+ if(e.button!==0||!e.isPrimary)return;
+ viewport.setPointerCapture(e.pointerId);drag={id:e.pointerId,x:e.clientX-x,y:e.clientY-y};viewport.classList.add('drag')
+};
+viewport.onpointermove=e=>{if(drag&&drag.id===e.pointerId){x=e.clientX-drag.x;y=e.clientY-drag.y;snap='';transform()}};
+viewport.onlostpointercapture=viewport.onpointercancel=stopDrag;
+viewport.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(-clamp(e.deltaY,-300,300)*.0018),e.clientX,e.clientY)},{passive:false});
+viewport.ondblclick=()=>center('fit');
+$('fit').onclick=()=>center('fit');$('focus').onclick=()=>center('focus');$('level').onclick=()=>center('actual');
+$('minus').onclick=()=>zoom(.8);$('plus').onclick=()=>zoom(1.25);
+window.onresize=()=>{if(!viewport.hidden){if(snap)center(snap);else transform()}};
+window.onkeydown=e=>{
+ if(e.key==='Escape'){e.preventDefault();channel?.postMessage('close');return}
+ if(viewport.hidden||e.altKey||e.metaKey||e.ctrlKey)return;
+ if(e.key==='+'||e.key==='=')zoom(1.25);
+ else if(e.key==='-')zoom(.8);
+ else if(e.key.toLowerCase()==='f')center('fit');
+ else if(e.key.toLowerCase()==='c')center('focus');
+ else if(e.key==='1')center('actual');
+ else return;
+ e.preventDefault()
+};
+async function receive({data}){
+ const serial=++revision;sequence=data.sequence;stopDrag();bounds=null;img.removeAttribute('src');
+ if(data.type==='empty')return showMessage('box','选择一个 SW 文件','支持 SLDPRT 零件、SLDASM 装配体和 SLDDRW 工程图。');
+ if(data.type==='loading')return showMessage('loading','正在读取预览图','只读取单个文件的副本。');
+ if(data.type==='error')return showMessage('image','无法准备预览',data.notice);
+ if(data.type==='missing')return showMessage('image','此版本不含该文件',data.notice);
+ if(!data.png)return showMessage('image','没有可用的预览图',(data.notice||'文件中未保存预览图。')+(data.interactive?'可点击「交互查看」尝试读取文件。':'可安装 eDrawings 后交互查看。'));
+ try{
+  img.src='data:image/png;base64,'+data.png;
+  await img.decode();
+  if(serial!==revision)return;
+  bounds=contentRect();
+  $('resolution').textContent='预览图　'+img.naturalWidth+' × '+img.naturalHeight;
+  $('fallback').hidden=true;
+  viewport.hidden=$('tools').hidden=$('guide').hidden=false;
+  center(data.drawing?'fit':'focus');
+  channel.postMessage({sequence,state:'painted'})
+ }catch{if(serial===revision)showMessage('image','预览图无法显示','请尝试交互查看。')}
+}
+window.addEventListener('message',e=>{
+ if(channel||e.source!==parent||e.data?.type!=='preview-init'||!e.ports[0])return;
+ document.documentElement.classList.toggle('dark',!!e.data.dark);
+ document.documentElement.style.setProperty('--blue',e.data.accent);
+ document.documentElement.style.setProperty('--fs',e.data.font+'px');
+ testing=!!e.data.test;
+ channel=e.ports[0];channel.onmessage=receive
+})
+</script></body></html>

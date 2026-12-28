@@ -13,6 +13,7 @@ using Microsoft.Web.WebView2.Core;
 namespace PartTree {
     sealed class Desktop : Form {
         Store store;
+        PreviewService preview;
         NasCollab collab;
         readonly CadMonitor cadMonitor=new CadMonitor();
         SwProtection protection;
@@ -58,6 +59,7 @@ namespace PartTree {
             legacy=!primary?null:Program.Testing?Path.Combine(home,"legacy-vault"):Path.Combine(Path.GetDirectoryName(home),"v1","vault");
             store = new Store(root);
             gitVault = new GitVault(root,store){GitHubUser=account.Login};
+            preview=new PreviewService(home,store,gitVault);
             string share=NasSettings.Load(home);
             if(Program.Testing&&String.IsNullOrEmpty(share)){
                 share=Path.Combine(home,"shared-test");
@@ -148,6 +150,7 @@ namespace PartTree {
             Shown += async delegate { await Init(); };
             FormClosing += OnClose;
             FormClosed += delegate {
+                if(preview!=null)preview.Dispose();
                 cadMonitor.Dispose();swWorker.Stop();swTimer.Dispose();
                 poll.Dispose(); watchdog.Dispose();
                 if (wait != null) wait.Unregister(null);
@@ -232,6 +235,7 @@ namespace PartTree {
                 var html = Program.Text("index.html")
                     .Replace("__APP_VERSION__",FeedbackStore.Version)
                     .Replace("/*styles*/",Program.Text("ui.css"))
+                    .Replace("/*preview*/",Program.Text("sw-preview.bridge.js"))
                     .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("projects.js")+"\n"+Program.Text("nas.js")+"\n"+Program.Text("engineering.js")+"\n"+Program.Text("solidworks.js"))
                     .Replace("/*testing*/",Program.Testing ? Program.Text("checks.js") : "")
                     .Replace("__TASKS__",Convert.ToBase64String(Program.Resource("Tasks.html")))
@@ -302,6 +306,7 @@ namespace PartTree {
             if(cmd!="signOut"&&store!=null&&account.UserId>0)
                 throw new IOException("切换账号前请先退出当前账号。");
             cadMonitor.Dispose();
+            if(preview!=null){preview.Dispose();preview=null;}
             if(protection!=null){protection.Stop("");protection=null;SwChanged();}
             authenticating=true;
             if(cmd!="signOut")loginAttempt=new LoginAttempt(LoginProgress);
@@ -379,11 +384,35 @@ namespace PartTree {
                 if(collab==null)throw new IOException("请重新登录。");
                 return await Task.Run(()=>collab.Flush(Str(msg,"project")));
             }
-            if (cmd=="init") return await Disk(()=>new { state=gitVault.Load(), user=account.Login, home=root, test=Program.Testing,
+            if (cmd=="init") return await Disk(()=>new { state=gitVault.Load(), user=account.Login, home=root, test=Program.Testing, testPreview=Program.TestPreview,
                 gitVersion=gitVault.Version, legacy=legacy!=null&&File.Exists(Path.Combine(legacy,"projects.json")), nas=nas.Root, nasGeneration=nasGeneration,
                 offline=account.Offline, feedbackRepo=FeedbackStore.Repo, appVersion=FeedbackStore.Version, modules=ModuleStore.List(Program.Home) });
             if(cmd=="modules") return await Disk(()=>ModuleStore.List(Program.Home));
             if(cmd=="moduleContent") return await Disk(()=>ModuleStore.Read(Program.Home,Str(msg,"module")));
+            if(cmd=="previewClear"){await preview.Clear();return true;}
+            if(cmd=="previewVersion") {
+                var service=preview;
+                return await service.Prepare(()=>service.Snapshot(project,version,key,Str(msg,"relative"),Str(msg,"hash")));
+            }
+            if(cmd=="previewLocal"){
+                var service=preview;
+                string path;
+                if(Program.Testing){
+                    var test=Str(msg,"sample");
+                    if(test=="")return null;
+                    if(!Program.TestPreview||(test!="part.sldprt"&&test!="assembly.sldasm"&&test!="sheets.slddrw"))throw new IOException("未知的测试样例。");
+                    path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"preview-fixtures",test);
+                } else using(var d=new OpenFileDialog{Title="选择本机 SW 文件用于只读预览",CheckFileExists=true,Multiselect=false,RestoreDirectory=true,
+                         Filter="SolidWorks 文件|*.sldprt;*.sldasm;*.slddrw|零件|*.sldprt|装配体|*.sldasm|工程图|*.slddrw"}){
+                    if(d.ShowDialog(this)!=DialogResult.OK)return null;
+                    path=d.FileName;
+                }
+                return await service.Prepare(()=>service.Local(path));
+            }
+            if(cmd=="previewView"){
+                bool keep=Program.TestPreview&&Str(msg,"keep")=="yes";
+                return await preview.View(Str(msg,"ticket"),Program.Testing&&!keep);
+            }
             if(cmd=="openModules") { if(!Program.Testing)Process.Start("explorer.exe", "\""+ModuleStore.Directory(Program.Home)+"\""); return true; }
             if(cmd.StartsWith("feedback",StringComparison.Ordinal)){
                 if(swChecking||swWorker.Writing)throw new IOException("请等待当前 SW 操作完成。");
@@ -486,6 +515,8 @@ namespace PartTree {
                 string old=LegacyImport.Stage(legacy,root);
                 store=new Store(root);
                 gitVault=new GitVault(root,store){GitHubUser=account.Login};
+                if(preview!=null)preview.Dispose();
+                preview=new PreviewService(home,store,gitVault);
                 outbox=new NasOutbox(home,account.UserId,store);
                 OpenProtection();
                 return old;
@@ -511,7 +542,14 @@ namespace PartTree {
             }
             if (cmd=="pick") {
                 string path;
-                if (Program.Testing) {
+                if (Program.TestPreview&&Str(msg,"fixture")=="preview") {
+                    path=Path.Combine(Program.Home,"预览测试");
+                    Directory.CreateDirectory(path);
+                    var dir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"preview-fixtures");
+                    File.Copy(Path.Combine(dir,"part.sldprt"),Path.Combine(path,"压板.SLDPRT"));
+                    File.Copy(Path.Combine(dir,"assembly.sldasm"),Path.Combine(path,"机械爪.SLDASM"));
+                    File.Copy(Path.Combine(dir,"sheets.slddrw"),Path.Combine(path,"教学图纸.SLDDRW"));
+                } else if (Program.Testing) {
                     var other=Str(msg,"fixture")=="peer";
                     path = Path.Combine(Program.Home,other?"关联测试项目":Str(msg,"fixture")=="receiver"?"接收方项目":"fixture");
                     // Picking a previously registered folder must preserve later edits.
@@ -596,6 +634,14 @@ namespace PartTree {
                     File.WriteAllText(Path.Combine(dir,"index.html"),"<!doctype html><meta charset='utf-8'><h1>隔离模块</h1><p>模块页面在沙箱中运行。</p><script>document.body.dataset.module='ok'</script>",Program.Utf);
                     return true;
                 }
+                if(Program.TestPreview&&cmd=="previewEdit"){
+                    string dir=store.Folder(token);
+                    if(dir!=Path.Combine(Program.Home,"预览测试"))throw new IOException();
+                    string fixtures=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"preview-fixtures");
+                    File.Copy(Path.Combine(fixtures,"revision.sldprt"),Path.Combine(dir,"压板.SLDPRT"),true);
+                    File.Copy(Path.Combine(fixtures,"part.sldprt"),Path.Combine(dir,"新增件.SLDPRT"));
+                    return true;
+                }
                 if (cmd=="peerChange") {
                     var dir=store.Folder(token);
                     if(dir!=Path.Combine(Program.Home,"关联测试项目"))throw new IOException();
@@ -614,6 +660,7 @@ namespace PartTree {
                     File.WriteAllText(Path.Combine(dir,@"零件\上壳.SLDPRT"),"another design");
                     return true;
                 }
+                if (cmd=="wide") { ClientSize=new Size(1320,840); return true; }
                 if (cmd=="narrow") { ClientSize=new Size(960,650); return true; }
                 // Exercise WebView2 hit testing and native gesture sequencing in the
                 // isolated self-test only. No system cursor or foreground window input.
@@ -627,6 +674,9 @@ namespace PartTree {
                             Store.Json().Serialize(new {type="touchStart",touchPoints=new[]{new {x,y,id=1}}}));
                         await Task.Delay(800);
                         await view.CallDevToolsProtocolMethodAsync("Input.dispatchTouchEvent","{\"type\":\"touchEnd\",\"touchPoints\":[]}");
+                    } else if(gesture=="wheel") {
+                        await view.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",
+                            Store.Json().Serialize(new {type="mouseWheel",x,y,deltaX=0,deltaY=-120}));
                     } else if(gesture=="left"||gesture=="right") {
                         foreach(var type in new[]{"mousePressed","mouseReleased"})
                             await view.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",

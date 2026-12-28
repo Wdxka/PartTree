@@ -106,7 +106,7 @@ function drawComparison(){
  $('diffTotal').textContent='显示 '+visible.length+' / '+s.rows.length+' 项变更';
  $('meetingDiff').innerHTML=visible.length?`<table class="table"><thead><tr><th>文件 / 相对路径</th><th>变更</th><th>基准 → 评审</th></tr></thead><tbody>${visible.map(x=>`<tr>
   <td><div class="fileline">${fileIcon(x.p)}<span>${esc(x.p)}</span></div>${x.note?'<small class="caution">'+esc(x.note)+'</small>':''}</td>
-  <td>${tag(x.op,x.op==='移除'?'amber':x.op==='新增'?'good':'')}</td>
+  <td>${tag(x.op,x.op==='移除'?'amber':x.op==='新增'?'good':'')}${!proj().demo&&previewEnabled()?btn('previewChange','预览','eye','link small',x.p):''}</td>
   <td class="diff-size">${x.before?size(x.before.size):'—'} → ${x.after?size(x.after.size):'—'}${!proj().demo&&x.op==='修改'&&size(x.before.size)===size(x.after.size)?'<small class="mono" title="内容校验值已变化">'+esc(x.before.h.slice(0,8))+' → '+esc(x.after.h.slice(0,8))+'</small>':''}</td></tr>`).join('')}</tbody></table>`:empty(s.rows.length?'当前筛选没有匹配项。':'两个版本文件内容相同。')
 }
 const meetingNotes=p=>(p.minutes||[]).filter(x=>x.left===meetingState.left&&x.right===meetingState.right).reverse();

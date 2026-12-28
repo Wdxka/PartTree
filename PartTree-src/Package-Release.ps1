@@ -21,6 +21,7 @@ foreach ($item in @($exe, 'PartTree-NAS-试用说明.md', 'PartTree-20轮工程�
         '皮肤方案/工程蓝.json', '皮肤方案/松石绿.json', '皮肤方案/石墨橙.json')) {
     $files[$item] = Join-Path $root $item
 }
+$files['SW 模型预览 MOD 使用说明.md'] = Join-Path $PSScriptRoot 'mods\sw-preview\README.md'
 foreach ($item in 'LICENSE.txt','NOTICE.txt') {
     $files["WebView2/$item"] = Join-Path $PSScriptRoot "packages\webview2\$item"
 }
@@ -31,6 +32,8 @@ PartTree $version  ·  Windows x64 测试版
 请先将整个 ZIP 解压到本机，退出旧版并备份工作目录和 %LOCALAPPDATA%\PartTree\LocalPreview\v2。
 运行 $exe，首次使用自己的 GitHub 账号登录。先在示例项目试用，再导入独立的本机工程副本。
 「切换项目」中右键、长按或点击「···」可从本机列表移除项目，保留原图和历史。要恢复，请点「已移除」→「恢复并打开」。
+「项目文件」和「设计评审」中可直接点「预览」。SW 模型预览 MOD 已内置，在「扩展模块」中可停用或重新启用。
+预览图使用本机 SW 缩略图组件。交互查看需要 64 位 eDrawings。详见 SW 模型预览 MOD 使用说明.md。
 需要 .NET Framework 4.8、Microsoft Edge WebView2 Runtime、Git for Windows 及 Git Credential Manager。
 请只在有权限的共享目录中测试。自动共享默认关闭，开启前务必确认接收地址和读写权限。
 在 SolidWorks 2024 中完成模型重建与装配引用核对。需要时在「SW 保存保护」中按文件确认轻量自动保存。反馈将公开发布，请勿提交敏感资料。

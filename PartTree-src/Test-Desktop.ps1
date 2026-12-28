@@ -1,6 +1,6 @@
 # Run the signed-in workflow with an isolated vault and simulated account.
 [CmdletBinding()]
-param([switch]$Release)
+param([switch]$Release,[switch]$PreviewFixtures)
 $ErrorActionPreference = 'Stop'
 $base = Split-Path -LiteralPath $PSScriptRoot
 if ($Release) {
@@ -11,7 +11,9 @@ if ($Release) {
     $file = Join-Path $base 'PreviewNas.exe'
 }
 $start = Get-Date
-$process = Start-Process -FilePath $file -ArgumentList '--self-test' -WindowStyle Hidden -WorkingDirectory $base -PassThru -Wait
+$arguments = @('--self-test')
+if ($PreviewFixtures) { $arguments += '--preview-fixtures' }
+$process = Start-Process -FilePath $file -ArgumentList $arguments -WindowStyle Hidden -WorkingDirectory $base -PassThru -Wait
 $run = Get-ChildItem -LiteralPath (Join-Path $base 'outputs') -Directory -Filter 'desktop-20*' |
     Where-Object { $_.CreationTime -ge $start.AddSeconds(-1) } | Sort-Object Name -Descending | Select-Object -First 1
 if (!$run) { throw "No test output generated, exit $($process.ExitCode)" }

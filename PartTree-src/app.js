@@ -1,6 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id), esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const paths={
+ eye:'M2 12C4 7 8 5 12 5s8 2 10 7c-2 5-6 7-10 7S4 17 2 12Z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
  more:'M5 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M17 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0',
  restore:'M3 10a9 9 0 1 1 2 8M3 4v6h6M12 7v5l3 2',
  sw:'M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5l-8-3Zm-4 9 3 3 5-6',
@@ -67,6 +68,7 @@ function modal(title,body,actions=''){
 }
 function closeModal(){
  if(!$('dialog').open)return;
+ if(typeof disposePreview==='function')disposePreview();
  if($('dialog').querySelector('#mode'))skin(db.skin);
  $('dialog').close()
 }
@@ -312,11 +314,13 @@ function render(){
 }
 async function modulesPage(){
  const rows=env.modules||[];
- $('page').innerHTML=topBar('扩展模块运行在沙箱中，只能显示自定义页面。',btn('openModules','打开模块目录','file'))+
- `<div class="pane padded"><h3>已安装模块</h3><p class="hint">模块不能访问 PartTree 文件、NAS 或 Git 权限。安装后刷新窗口即可识别。</p>
- <div class="stack">${rows.map(m=>`<div class="option"><div class="grow"><b>${esc(m.name)}</b><small>${esc(m.id)} · v${esc(m.version)}${m.verified?' · 已校验':' · 未提供校验值'}</small><p>${esc(m.description||'')}</p></div>${btn('moduleOpen','打开','right','small',m.id)}</div>`).join('')||empty('尚未安装扩展模块。点击“打开模块目录”查看安装位置。')}</div></div>`;
+ $('page').innerHTML=topBar('按工作需要启用工具，模块仅在打开时加载。',btn('openModules','打开模块目录','file'))+
+ rows.filter(m=>m.bundled).map(previewCard).join('')+
+ `<div class="pane padded"><h3>外部模块</h3><p class="hint">沙箱中的第三方页面无法读取项目文件，也没有 NAS、Git 或系统命令权限。</p>
+ <div class="stack">${rows.filter(m=>!m.bundled).map(m=>`<div class="option"><div class="grow"><b>${esc(m.name)}</b><small>${esc(m.id)} · v${esc(m.version)}${m.verified?' · 已校验':' · 未提供校验值'}</small><p>${esc(m.description||'')}</p></div>${btn('moduleOpen','打开','right','small',m.id)}</div>`).join('')||empty('暂无外部模块。安装后重新打开 PartTree 即可识别。')}</div></div>`;
 }
 async function openModule(id){
+ if(id==='sw-preview')return openModelPreview();
  const content=await wait('正在打开扩展模块…',()=>rpc('moduleContent',{module:id}));
  const f=document.createElement('iframe');f.title='扩展模块';f.sandbox='allow-scripts';f.srcdoc=content;$('page').replaceChildren(f);
 }
@@ -438,7 +442,7 @@ function details(){
  $('detail').innerHTML=`<div class="dhead row between"><h3 class="mono">${esc(c.id)}</h3><button class="icon-btn marker ${p.bookmarks?.includes(c.id)?'marked':''}" data-act="toggleBookmark" aria-pressed="${!!p.bookmarks?.includes(c.id)}" title="${p.bookmarks?.includes(c.id)?'取消关键节点':'标为关键节点'}">${icon('tag')}关键节点</button>${btn('meetingOpen','版本对比','meeting','link small',c.id)}</div><div class="scroll padded">
  <div class="row wrap">${tag(b.name,'','tree')}${r?tag(r.status,r.status==='已合入'?'good':'amber'):''}${pub?tag(pub.name,'good','tag'):''}</div>
  <h2>${esc(c.title)}</h2><small>${esc(c.user)}　·　${new Date(c.time).toLocaleString('zh-CN',{hour12:false})}</small>
- ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+btn('nasShare','共享此版本到 NAS','nas','small link')}
+ ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+'<div class="row wrap">'+(previewEnabled()?btn('previewVersion','模型预览','eye','small link'):'')+btn('nasShare','共享此版本到 NAS','nas','small link')+'</div>'}
  ${fact('来源版本',c.parents.join(' + ')||'初始快照')}${fact('文件总量',c.count+' 个　·　'+size(c.bytes))}
  ${c.engineering?`<div class="engineering-detail"><b>工程变更</b><div class="row wrap">${tag(engineeringLabel(engineeringTypes,c.engineering.type),'','check')}${tag('影响 '+engineeringLabel(engineeringImpacts,c.engineering.impact),c.engineering.impact==='high'?'amber':'gray')}${tag(engineeringLabel(engineeringChecks,c.engineering.verification),c.engineering.verification==='verified'?'good':'amber')}</div>${c.engineering.reason?'<small>变更原因　'+esc(c.engineering.reason)+'</small>':''}${c.engineering.scope?'<small>影响范围　'+esc(c.engineering.scope)+'</small>':''}${c.engineering.evidence?'<small>验证方法　'+esc(c.engineering.evidence)+'</small>':''}</div>`:''}
  ${c.received?'<div class="engineering-detail"><b>NAS 接收来源</b><small>'+esc(c.received.project+' · '+c.received.branch+' · '+c.received.version)+'</small><small>共享署名　'+esc(c.received.author)+'</small><small>来源 Git　'+esc(c.received.oid.slice(0,12))+'</small></div>':''}
@@ -468,7 +472,7 @@ async function filesPage(v){
    if((kind&&cadKind(f.p)!==kind)||![f.p,f.id,f.code].join(' ').toLowerCase().includes(q))return '';
    visible++;bytes+=f.size;
    const related=matchProject(f),decision=p.sharedDecisions?.[f.id||f.p],peers=cadPeers(codeFiles,f,stems);
-   return `<tr><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${btn('code',f.code||'设置编码','','link',i)}</td><td>${related.length?btn('sharedImpact',decision?.mode==='clone'?'待另存为新件':related.length+' 个关联项目','clock','small amber',i):tag('本项目','gray')}</td><td>${peers.length?btn('cadLinks',peers.length+' 个关联文件','merge','small',i):tag('未发现','gray')}</td><td style="white-space:nowrap">${size(f.size)}</td><td>${btn('focus','文件历史','tree','small',i)}</td></tr>`
+   return `<tr><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${btn('code',f.code||'设置编码','','link',i)}</td><td>${related.length?btn('sharedImpact',decision?.mode==='clone'?'待另存为新件':related.length+' 个关联项目','clock','small amber',i):tag('本项目','gray')}</td><td>${peers.length?btn('cadLinks',peers.length+' 个关联文件','merge','small',i):tag('未发现','gray')}</td><td style="white-space:nowrap">${size(f.size)}</td><td><div class="row wrap file-actions">${!p.demo&&previewEnabled()?btn('previewFile','预览','eye','small',i):''}${btn('focus','文件历史','tree','small',i)}</div></td></tr>`
   }).join('')}</tbody></table>`;
   $('fileCounter').textContent=`${visible} / ${entries.length} 个文件 · ${size(bytes)}`;
   if(!visible)$('fileRows').innerHTML=empty('没有符合条件的文件')+'<div class="empty">'+btn('clearFiles','清除筛选','close')+'</div>';
@@ -700,6 +704,7 @@ async function action(a,id){
  if(a==='signIn'||a==='browserLogin')return loginGitHub(a==='browserLogin');
  if(!db||document.body.classList.contains('locked'))return;
  if(a==='account'||a==='signOut'||a.startsWith('feedback'))return communityAction(a,id);
+ if(a.startsWith('preview'))return previewAction(a,id);
  switch(a){
  case 'cancel':return closeModal();
  case 'switch':return projectPicker();

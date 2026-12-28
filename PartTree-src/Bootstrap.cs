@@ -10,11 +10,11 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("PartTree")]
 [assembly: AssemblyDescription("PartTree 机械版本管理 · Git + NAS 测试版")]
 [assembly: AssemblyProduct("PartTree")]
-[assembly: AssemblyVersion("0.7.1.0")]
-[assembly: AssemblyFileVersion("0.7.1.0")]
+[assembly: AssemblyVersion("0.8.0.0")]
+[assembly: AssemblyFileVersion("0.8.0.0")]
 namespace PartTree {
     static class Program {
-        public static bool Testing;
+        public static bool Testing,TestPreview;
         public static string Home, Runtime;
         public static readonly UTF8Encoding Utf = new UTF8Encoding(false, true);
         public static byte[] Resource(string name) {
@@ -68,7 +68,11 @@ namespace PartTree {
             }
         }
         [STAThread] static void Main(string[] args) {
+#if SW_PREVIEW
+            if(args.Length==1&&args[0]=="--sw-preview-worker"){PreviewWorker.Run();return;}
+#endif
             Testing = Array.IndexOf(args,"--self-test") >= 0;
+            TestPreview = Testing&&Array.IndexOf(args,"--preview-fixtures")>=0;
             Home = Testing ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"outputs","desktop-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"))
                            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PartTree","LocalPreview","v2");
             bool fresh;

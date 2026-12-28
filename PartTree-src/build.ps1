@@ -73,6 +73,8 @@ try {
   $opts += "/resource:$sdk\runtimes\win-x64\native\WebView2Loader.dll,WebView2Loader.dll"
   foreach ($name in 'index.html','app.js','projects.js','community.js','nas.js','engineering.js','solidworks.js','checks.js','ui.css','Tasks.html','Demo.html') { $opts += "/resource:$name,$name" }
   foreach ($name in 'LICENSE.txt','NOTICE.txt') { $opts += "/resource:$sdk\$name,$name" }
+  $opts += '/define:SW_PREVIEW', 'mods\sw-preview\PreviewService.cs', 'mods\sw-preview\PreviewWorker.cs'
+  foreach ($name in 'manifest.json','index.html','bridge.js') { $opts += "/resource:mods\sw-preview\$name,sw-preview.$name" }
   & $csc @opts Bootstrap.cs Desktop.cs Store.cs CadMonitor.cs GitRunner.cs GitVault.cs LegacyImport.cs NasSettings.cs GitHubLink.cs GitHubSession.cs ModuleStore.cs FeedbackStore.cs NasStore.cs NasCollab.cs NasProbe.cs NasOutbox.cs DeliveryPack.cs Resolution.cs SolidWorks2024.cs SwWorker.cs SwFiles.cs SwProtection.cs SwFixture.cs
   if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
   $binary = Get-Item -LiteralPath $target

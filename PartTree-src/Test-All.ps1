@@ -16,11 +16,17 @@ $report = [ordered]@{ status='running'; started=[DateTime]::UtcNow.ToString('o')
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    foreach ($script in Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '*.js') {
+    $mod = Join-Path $PSScriptRoot 'mods\sw-preview'
+    foreach ($script in Get-ChildItem -LiteralPath $PSScriptRoot,$mod -File -Filter '*.js') {
         & node --check $script.FullName
         if ($LASTEXITCODE) { throw "Syntax check failed for $($script.Name)" }
     }
-    foreach ($name in 'StoreChecks','GitChecks','NasChecks','NasListChecks','NasRaceChecks','GitHubPushChecks','EngineeringChecks','SwChecks') {
+    $html = Get-Content -LiteralPath (Join-Path $mod 'index.html') -Encoding UTF8 -Raw
+    $frame = [regex]::Match($html, '(?s)<script>(.+?)</script>')
+    if (!$frame.Success) { throw 'Missing preview frame' }
+    $frame.Groups[1].Value | & node --check
+    if ($LASTEXITCODE) { throw 'Syntax check failed in the preview iframe' }
+    foreach ($name in 'StoreChecks','GitChecks','NasChecks','NasListChecks','NasRaceChecks','GitHubPushChecks','EngineeringChecks','SwChecks','PreviewChecks') {
         $exe = Join-Path $out.FullName "$name.exe"
         $options = @('/nologo','/codepage:65001','/r:System.Web.Extensions.dll',"/out:$exe")
         $files = @('Store.cs','GitRunner.cs','GitVault.cs','GitHubLink.cs',"$name.cs")
@@ -29,6 +35,13 @@ try {
         } else {
             $options += '/r:System.Windows.Forms.dll','/r:System.Drawing.dll',"/main:PartTree.$name"
             $files += 'Bootstrap.cs','NasStore.cs','NasProbe.cs','NasSettings.cs','LegacyImport.cs','NasOutbox.cs','Resolution.cs'
+        }
+        if ($name -eq 'PreviewChecks') {
+            $files = @($files | Where-Object { $_ -ne 'PreviewChecks.cs' })
+            $files += 'ModuleStore.cs','mods\sw-preview\PreviewService.cs','mods\sw-preview\PreviewWorker.cs','mods\sw-preview\PreviewChecks.cs'
+            foreach ($item in 'manifest.json','index.html') {
+                $options += "/resource:mods\sw-preview\$item,sw-preview.$item"
+            }
         }
         if ($name -eq 'StoreChecks') { $files += 'CadMonitor.cs','SwFiles.cs' }
         if ($name -eq 'SwChecks') {

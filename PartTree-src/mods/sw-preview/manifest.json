@@ -1,0 +1,7 @@
+{
+  "id": "sw-preview",
+  "name": "SW 模型预览",
+  "version": "1.0.0",
+  "entry": "index.html",
+  "description": "查看所选版本的零件、装配体和工程图，也可以选择本机文件。用 eDrawings 旋转模型、切换视角或查看图纸。"
+}

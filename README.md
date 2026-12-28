@@ -2,7 +2,11 @@
 
 面向小型机械设计团队的 Windows 桌面版本管理工具。PartTree 在本机保存 SolidWorks 零件、装配体和工程图的内容快照，用 Git 记录版本关系，通过普通 Windows 共享目录传递工程文件。NAS 只存储文件，无需常驻服务。
 
-**0.7.1 测试版** · [使用说明](PartTree-NAS-试用说明.md) · [20 轮机械工程改进记录](PartTree-20轮工程优化记录.md) · [扩展模块](PartTree-模块扩展说明.md) · [皮肤方案](皮肤方案/)
+**0.8.0 测试版** · [使用说明](PartTree-NAS-试用说明.md) · [SW 模型预览 MOD](PartTree-src/mods/sw-preview/) · [20 轮机械工程改进记录](PartTree-20轮工程优化记录.md) · [扩展模块](PartTree-模块扩展说明.md) · [皮肤方案](皮肤方案/)
+
+在「项目文件」点「预览」，或在版本详情点「模型预览」。通过窗口顶部菜单切换历史版本，可以直接查看同一个零件、装配体或工程图。「设计评审」的变更清单可一键切换基准版与评审版。切换预览不会改变工作分支。也可以从「扩展模块」选择本机文件。
+
+SW 模型预览 MOD 默认启用，支持按账号停用。快速查看使用 Windows 的 SW 缩略图组件。点击「交互查看」时才会加载本机的 64 位 eDrawings，支持旋转、平移、切换标准视角和图纸页。预览只读取单文件副本，不启动 SolidWorks，不补齐装配引用。实际重建和干涉检查请在 SolidWorks 中进行。
 
 在「切换项目」中右键、长按项目或点击行尾的「···」，确认后可从当前账号的本机列表移除项目。原图、Git 版本、任务和 NAS 文件都会保留。要继续工作，打开「已移除」并选择「恢复并打开」。
 
@@ -35,7 +39,7 @@ Windows x64 需要 .NET Framework 4.8、Microsoft Edge WebView2 Runtime 和带 G
 git clone https://github.com/Wdxka/PartTree.git
 Set-Location PartTree
 .\PartTree-src\build.ps1 -Release
-.\PartTree-NAS-0.7.1.exe
+.\PartTree-NAS-0.8.0.exe
 ```
 
 首次构建会从 NuGet 下载指定版本的 WebView2 SDK 并核对 SHA-256。EXE 已嵌入界面与 SDK 组件，目标电脑仍需上述运行环境。第三方许可见「设置 → 组件许可」。
@@ -50,7 +54,7 @@ Set-Location PartTree
 .\PartTree-src\Test-Desktop.ps1 -Release
 ```
 
-测试使用合成文件、模拟 GitHub 账号和本地共享目录。真实 SolidWorks 验证只使用独立临时零件、装配体和工程图，不改写用户正在工作的文档。
+常规测试使用合成文件、模拟 GitHub 账号和本地共享目录。已安装 SW 2024 教程样例、缩略图组件及 64 位 eDrawings 的电脑还可运行 `.\PartTree-src\mods\sw-preview\Test-Preview.ps1`。此项可选测试会复制教程文件，验证视角、切页和历史版本，并回读源文件的校验值。
 
 ## 本地打包
 
@@ -58,7 +62,7 @@ Set-Location PartTree
 
 ## 数据边界
 
-- 版本管理读取已保存的 `.SLDPRT`、`.SLDASM` 和 `.SLDDRW`。打开模型、检查配合和外部引用、合并几何特征仍在 SolidWorks 中完成。
+- 版本管理读取已保存的 `.SLDPRT`、`.SLDASM` 和 `.SLDDRW`。编辑模型、检查配合和外部引用、合并几何特征仍在 SolidWorks 中完成。
 - NAS 版本可包含完整 CAD 文件、相对路径、署名与版本说明。客户端不会自动覆盖其他人的工作区。
 - Git 记录包含相对文件名、大小和校验值，不把 CAD 文件推送到软件源码仓库。请独立备份工作目录和完整本机存档。
 - [快速反馈](https://github.com/Wdxka/PartTree/issues) 会在确认后用当前账号公开提交 Issue。请勿写入内部资料。
