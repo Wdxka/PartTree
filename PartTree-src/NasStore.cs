@@ -21,11 +21,26 @@ namespace PartTree {
             }
         }
         Dictionary<string,Cached> cache=new Dictionary<string,Cached>();
+        readonly Dictionary<string,SharedGraph> graphs=new Dictionary<string,SharedGraph>();
+        internal SharedGraph Graph(Listing list,string projectId) {
+            SharedGraph graph;
+            if(graphs.TryGetValue(projectId,out graph))return graph;
+            if(graphs.Count>=16)graphs.Clear();
+            return graphs[projectId]=new SharedGraph(list.rows.Where(x=>x.record.projectId==projectId));
+        }
         public sealed class Record {
             public string projectId,project,branch,version,title,time,author,oid,key;
             public int count;
             public long bytes;
             public string baseKey;
+            // Bounded child -> parent object IDs only. No private titles, paths
+            // or additional CAD snapshots are published with this ancestry.
+            public string[] links;
+            internal Record Summary() {
+                var result=(Record)MemberwiseClone();
+                result.links=null;
+                return result;
+            }
         }
         const int MaxManifest=32*1024*1024,MaxRecord=32768;
         static readonly Regex Hex=new Regex(@"\A[0-9a-f]{64}\z");
@@ -113,6 +128,7 @@ namespace PartTree {
             RequireHash(r.key);
             if(r.baseKey!=null)RequireHash(r.baseKey);
             GitRunner.Oid(r.oid);
+            SharedGraph.Validate(r);
             if(!Regex.IsMatch(r.projectId??"",@"\A[a-zA-Z0-9_-]{1,80}\z")||!Regex.IsMatch(r.version??"",@"\A[SR][0-9]{1,12}\z")
                 ||r.count<1||r.count>100000||r.bytes<1||r.bytes>(1L<<41))throw new InvalidDataException("无效的 NAS 记录。");
             DateTimeOffset dt;
@@ -148,13 +164,16 @@ namespace PartTree {
             Validate(item);
             return item;
         }
-        public sealed class Row { public string id; public Record record; }
+        public sealed class Row {
+            public string id; public Record record;
+            internal Row Summary(){return new Row{id=id,record=record.Summary()};}
+        }
         public sealed class Listing { public List<Row> rows; public int rejected; }
         public Listing List(bool verifyAll=true) {
             // A manual refresh, or the first successful read after an outage,
             // verifies every descriptor. Polling reuses only unchanged entries.
             try { return ListCore(verifyAll); }
-            catch { cache.Clear(); throw; }
+            catch { cache.Clear();graphs.Clear();throw; }
         }
         Listing ListCore(bool verifyAll) {
             Connect();
@@ -178,6 +197,9 @@ namespace PartTree {
                     rows.Add(new Row{id=id,record=hit.Value});
                 }
             }
+            // Descriptor names are content hashes. Retain the derived graph
+            // for unchanged polls, never across a repaired or missing record.
+            if(cache.Count!=next.Count||next.Keys.Any(id=>!cache.ContainsKey(id)))graphs.Clear();
             cache=next;
             return new Listing{rows=rows,rejected=rejected};
         }
@@ -189,20 +211,29 @@ namespace PartTree {
             CheckFiles(files);
             var manifest=Program.Utf.GetBytes(store.Manifest(key));
             if(manifest.Length>MaxManifest)throw new InvalidDataException("此版本的清单过大。");
-            var r=new Record {projectId=project,project=p.name,version=c.id,oid=state.git[p.id][c.id],branch=p.branches.Single(x=>x.id==c.b).name,
+            var r=new Record {projectId=p.shareId??project,project=p.name,version=c.id,oid=state.git[p.id][c.id],branch=p.branches.Single(x=>x.id==c.b).name,
                 title=c.title,key=key,author=c.user,time=c.time,count=files.Count,bytes=files.Sum(e=>e.size)};
+            // A reviewer of a clone controls its private main only. A clone
+            // must never advance the source team's "主线" subscription.
+            if(p.shareId!=null&&c.b=="main")r.branch="副本主线 · "+p.id.Substring(0,Math.Min(10,p.id.Length));
             var basis=p.commits.FirstOrDefault(x=>x.b=="main"&&x.id==c.@base);
             if(c.b!="main"&&basis!=null&&basis.key!=c.key)r.baseKey=basis.key;
+            r.links=SharedGraph.Links(p,state.git[p.id],c);
             Validate(r);
             Connect();Make(area);Make(records);Make(manifests);Make(objects);
             var json=Store.Json();
-            var data=Program.Utf.GetBytes(json.Serialize(r));
-            // Old descriptors had no basis. A repeat publish must retain the
-            // original ID rather than add a second entry for the same version.
-            var legacy=json.Deserialize<Dictionary<string,object>>(Program.Utf.GetString(data));
-            legacy.Remove("baseKey");
-            var oldData=Program.Utf.GetBytes(json.Serialize(legacy));
-            if(r.baseKey==null||File.Exists(Path.Combine(records,Program.Hash(oldData)+".json")))data=oldData;
+            var fields=json.Deserialize<Dictionary<string,object>>(json.Serialize(r));
+            if(r.baseKey==null)fields.Remove("baseKey");
+            if(r.links==null)fields.Remove("links");
+            var data=Program.Utf.GetBytes(json.Serialize(fields));
+            // Keep the exact same descriptor on retries from older clients,
+            // both before and after baseKey was introduced.
+            foreach(string field in new[]{"links","baseKey"}) {
+                if(!fields.Remove(field))continue;
+                var legacy=Program.Utf.GetBytes(json.Serialize(fields));
+                if(File.Exists(Path.Combine(records,Program.Hash(legacy)+".json"))){data=legacy;break;}
+            }
+            if(data.Length>MaxRecord)throw new InvalidDataException("版本信息过长，请缩短说明后重试。");
             var id=Program.Hash(data);
             foreach(var f in files.GroupBy(x=>x.h).Select(g=>g.First())) {
                 var source=store.ObjectPath(f.h);

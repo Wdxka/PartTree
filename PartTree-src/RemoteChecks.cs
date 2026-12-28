@@ -220,7 +220,11 @@ namespace PartTree {
         }
         public static int Main() {
             Program.Home=Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"remote-"+Guid.NewGuid().ToString("N"))).FullName;
-            Run();Console.WriteLine("PASS "+passed+" remote checks");return 0;
+            try { Run();Console.WriteLine("PASS "+passed+" remote checks");return 0; }
+            catch(Exception ex) {
+                Console.Error.WriteLine(ex.GetType().Name+" - "+ex.Message);
+                Console.Error.WriteLine(ex.StackTrace);return 1;
+            }
         }
     }
 }

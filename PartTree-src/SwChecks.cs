@@ -197,6 +197,7 @@ namespace PartTree {
             var share=Directory.CreateDirectory(Path.Combine(dir,"collaboration-share")).FullName;
             var a=new NasCollab(Path.Combine(dir,"client-a"),new NasStore(share));
             var b=new NasCollab(Path.Combine(dir,"client-b"),new NasStore(share));
+            Check(a.Read("P1").revision==0&&Directory.GetFileSystemEntries(share).Length==0,"read-only collaboration polling creates no folders");
             var first=a.Save("P1","项目一","lead","alice","R01","{\"tasks\":[]}","[]",0);
             Check(!first.queued&&first.revision==1,"collab initial atomic publish");
             Check(b.Read("P1").revision==1,"collab second client reads state");
@@ -205,6 +206,23 @@ namespace PartTree {
             var stale=b.Save("P1","项目一","lead","bob","R03","{\"tasks\":[2]}","[]",1);
             Check(stale.queued&&stale.error.Contains("已被其他成员更新"),"collab rejects stale overwrite");
             var latest=a.Read("P1");Check(latest.revision==2&&latest.tasks.Contains("1"),"collab keeps remote state after conflict");
+            // Both users race from the same revision. Exactly one writer
+            // may commit; the other remains queued with its own draft.
+            var gate=new ManualResetEventSlim();
+            var one=Task.Run(()=>{gate.Wait();return a.Save("P2","项目二","lead","alice","R01","{\"tasks\":[1]}","[]",0);});
+            var two=Task.Run(()=>{gate.Wait();return b.Save("P2","项目二","lead","bob","R01","{\"tasks\":[2]}","[]",0);});
+            gate.Set();Task.WaitAll(one,two);
+            Check(one.Result.queued!=two.Result.queued&&a.Read("P2").revision==1,"concurrent collaboration saves admit one writer per revision");
+            Check(a.Read("P2").updatedBy==(one.Result.queued?"bob":"alice"),"the losing collaboration draft cannot replace the winner");
+            Check(!File.Exists(Path.Combine(share,"PartTree-v1","collaboration","P2",".lock")),"file server released the write claim");
+            var disconnect=Directory.CreateDirectory(Path.Combine(dir,"drop-test")).FullName;
+            var third=new NasCollab(Path.Combine(dir,"offline-work"),new NasStore(disconnect));
+            Check(!third.Save("P3","项目三","lead","user","R01","{}","[]",0).queued,"publish snapshot before interruption");
+            Directory.Move(disconnect,disconnect+".offline");
+            Check(third.Read("P3").queued&&third.Save("P3","项目三","lead","user","R02","{}","[]",1).queued&&!Directory.Exists(disconnect),
+                "offline reads use the cache and queued writes never recreate the share root");
+            Directory.Move(disconnect+".offline",disconnect);third.Flush("P3");
+            Check(third.Read("P3").revision==2&&third.Read("P3").head=="R02","reconnect safely flushes the offline revision");
             var offline=new NasCollab(Path.Combine(dir,"client-c"),new NasStore(""));
             Check(offline.Save("P1","项目一","lead","carol","R04","{\"tasks\":[]}","[]",0).queued,"collab queues offline edit");
         }

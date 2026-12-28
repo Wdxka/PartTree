@@ -973,6 +973,139 @@
   }
   await action('signOut');await signIn('test-member');
   test(db.projects.some(x=>x.id===fixtureProject)&&db.projects.some(x=>x.id==='sample'),'清空隔离测试账号不会改变原账号项目');
+  // Two isolated accounts, distinct Git object databases, one storage-only share.
+  const switchUser=async login=>{
+   closeModal();await until(()=>!collabBusy&&!nasView.loading&&!remoteRunning&&!saving);
+   await action('signOut');await signIn(login);
+   if(env.nas!==nasFixture.shared){
+    await action('nasAddress');$('nasAddressInput').value=nasFixture.shared;await action('nasAddressSave')
+   }
+  };
+  const sendSync=async id=>{
+   await action('show',id);await action('nasShare');await action('nasSend');await until(()=>!nasView.loading&&!nasView.sending);
+   test(!nasView.queue.items.length&&!nasView.error&&nasView.rows.some(x=>x.record.oid===oidOf(byId(id))),'共享分布式测试记录 '+env.user+' '+id)
+  };
+  const syncFile=(step,token=work().token)=>rpc('syncFixture',{step,token});
+  const syncCommit=async title=>{
+   await action('tree');await action('commit');$('title').value=title;await action('onlyCommit')
+  };
+  await rpc('wide');await switchUser('design-alpha');
+  await pick('sync');$('title').value='手持终端 · 协作验证';$('auto').checked=false;await action('importOK');
+  const sharedId=proj().id,alphaToken=work().token,commonOid=oidOf(current());
+  await sendSync('R01');
+  await switchUser('design-beta');
+  await action('remoteConnect');$('remoteRoot').value=nasFixture.shared;await action('remoteBrowse');
+  const selectOrigin=(oid)=>{
+   const index=remoteForm.list.rows.findIndex(x=>x.record.oid===oid);
+   if(index<0)throw Error('未找到指定测试版本');
+   $('remoteBranch').value=String(index);$('remoteBranch').dispatchEvent(new Event('change'))
+  };
+  selectOrigin(commonOid);await action('remoteCompare');await action('remoteConfirm');closeModal();
+  const betaToken=work().token;
+  test(proj().id!==sharedId&&proj().shareId===sharedId&&current().originOid===commonOid&&oidOf(current())!==commonOid,'跨账号独立 Git 库保留确切来源和共享项目标识');
+  await rpc('nasOffline');
+  await syncFile('right');await syncCommit('增加上壳开孔，移除旧图');
+  const rightOid=oidOf(current());
+  await syncFile('next');await syncCommit('增加安装支架');
+  const nextOid=oidOf(current());
+  test(work().head==='S02'&&current().parents[0]==='S01'&&byId('S01').parents[0]==='R01','设计师乙在共享盘断开期间独立完成两次提交');
+  await switchUser('design-alpha');
+  await syncFile('left');await syncCommit('调整上壳卡扣和总装配合');
+  const alphaOid=oidOf(current());
+  test(work().head==='S01'&&alphaOid!==rightOid&&work().token===alphaToken,'双方离线从同一 R01 分出的 S01 具有不同的 Git 标识');
+  await rpc('nasOnline');await sendSync('S01');
+  await switchUser('design-beta');await sendSync('S02');await sendSync('S01');
+  test(nasView.rows.filter(x=>x.record.projectId===sharedId&&x.record.version==='S01').length===2,'乱序共享后双方同号版本在同一项目中并存');
+  await switchUser('design-alpha');await action('nas');await until(()=>!nasView.loading);
+  const chooseFetch=()=>nasView.rows.find(x=>x.record.oid===nextOid).id;
+  $('nasFind').value='手持终端';$('nasFind').dispatchEvent(new Event('input'));
+  test(!!$('nasRows').querySelector('[data-act=nasFetch]')&&$('nasRows').querySelector('[data-act=showExisting]'),'共享列表区分已收取与可收取的同号版本');
+  $('toast').hidden=true;await screen('sync-list');
+  await action('nasFetch',chooseFetch());
+  test(nasView.fetch?.view?.fetch?.steps.length===2&&nasView.fetch.view.fetch.basis==='R01'&&nasView.fetch.view.fetch.objects===2&&noOverflow(),'按真实父子顺序预览两次提交，只下载两个缺少的对象');
+  await screen('sync-fetch');await action('cancel');
+  test(!nasView.fetch&&proj().commits.length===2&&work().head==='S01','取消收取清除预览草稿，不改变本机历史');
+  await action('nasFetch',chooseFetch());await action('nasFetchOK');
+  test(current().id==='S03'&&byId('S02').parents[0]==='R01'&&current().parents[0]==='S02'&&byId('S02').originOid===rightOid&&current().originOid===nextOid,'跟踪历史从共同版本分出，按原提交顺序重建已共享中间节点');
+  test(branch(current().b).tracking&&current().remoteSource.author==='design-beta'&&current().user==='design-alpha'&&work().head==='S01'&&branch('main').head==='R01'&&!proj().reviews.length&&!proj().remote,'收取只读分支保留原署名和接收人，不绑定、不切换、不审核');
+  closeModal();$('toast').hidden=true;
+  test($('list').querySelector('.commit.sel .by').textContent.includes('design-beta')&&$('detail').textContent.includes('本机接收人')&&
+   $('detail').querySelector('.sync-relation').textContent.includes('双方都有新提交')&&workRelation(proj(),current()).left===1&&workRelation(proj(),current()).right===2,'分支图展示来源作者、本机接收人与双方独有提交数');
+  await screen('sync-history');
+  const originalDesign=await syncFile('read');
+  test(originalDesign.text==='clip-left'&&originalDesign.drawing&&!originalDesign.extra&&originalDesign.assembly==='local','收取后仍保留本机卡扣、装配和对方删除的图纸');
+  await action('nas');await until(()=>!nasView.loading);
+  await action('nasFetch',chooseFetch());
+  test(current().id==='S03'&&proj().commits.length===4&&!$('dialog').open,'重复收取定位本机节点，不增加提交');
+  await action('remoteOpen');await action('remoteBrowse');
+  const tips=remoteForm.list.rows.filter(x=>x.record.projectId===sharedId&&x.record.branch==='个人设计');
+  test(tips.length===2&&tips.every(x=>[alphaOid,nextOid].includes(x.record.oid)),'同名分支显示两条并行路线，依据继承关系排除较晚上传的父版本');
+  selectOrigin(nextOid);
+  test($('remoteRoute').textContent.includes('2 条路线')&&noOverflow(),'明确提示共享分叉并允许选择提交编号');
+  const forkButtons=()=>$('remoteRoute').querySelectorAll('[data-route]');
+  test(forkButtons().length===2,'分叉选择直接展示两个作者和提交编号');
+  const switchRoute=()=>[...forkButtons()].find(el=>el.getAttribute('aria-pressed')==='false').click();
+  switchRoute();test(remoteForm.list.rows[$('remoteBranch').value].record.oid===alphaOid,'点路线卡切到另一条，不立即下载');
+  switchRoute();test(remoteForm.list.rows[$('remoteBranch').value].record.oid===nextOid,'点选后按准确提交编号跟随');
+  await screen('sync-fork');await action('remoteCompare');$('remoteAuto').checked=true;await action('remoteConfirm');
+  test(proj().remote.auto&&remoteBase(proj()).id==='S03'&&proj().commits.length===4,'绑定已经收取的路线时复用现有分支');
+  closeModal();await remoteTick(proj());
+  test(!remoteView(proj()).error&&!remoteView(proj()).result.paused&&!remotePending(proj()),'已明确选定的路线不反复提示同一分叉');
+  await switchUser('design-beta');
+  test((await syncFile('read',betaToken)).text==='hole-right','甲的收取或切换来源不影响乙的原始副本');
+  await syncFile('advance');await syncCommit('支架二次调整');await sendSync('S03');
+  await switchUser('design-alpha');await remoteTick(proj());
+  test(remoteBase(proj()).id==='S04'&&byId('S04').parents[0]==='S03'&&work().head==='S01'&&branch('main').head==='R01','仅跟随选定路线的后继，自动拉取也不改工作分支');
+  await rpc('nasOffline');await action('show','S04');
+  await syncFile('dirty');
+  denied=false;try{await action('workMerge','S04')}catch(e){denied=e.message.includes('未记录')}
+  test(denied&&work().token===alphaToken&&proj().commits.length===5,'发现未提交内容时拒绝切换到整理分支');
+  await syncFile('left');await action('workMerge','S04');
+  const plan=resolutionDraft,which=path=>plan.rows.findIndex(x=>x.path.endsWith(path)),chooseSide=path=>$('side-'+which(path));
+  test(plan.main==='S01'&&plan.version==='S04'&&plan.ancestor==='R01'&&plan.conflicts===1&&plan.mainOnly===1&&plan.rows.length===4,'断网后真实 Git 共同版本支持三方文件对比');
+  test(!chooseSide('上壳.SLDPRT').value&&chooseSide('终端.SLDASM').value==='main'&&chooseSide('旧图.SLDDRW').value==='source'&&chooseSide('支架.SLDPRT').value==='source','同件冲突留空，单侧改动、删除和新增分别沿用改动侧');
+  await screen('sync-merge');
+  denied=false;try{await action('resolveCreate')}catch(e){denied=e.message.includes('处理方式')}
+  test(denied&&work().token===alphaToken,'未逐项选择的合并不能产生副本');
+  $('pickBoth').click();test([...$('resolutionRows').children].filter(x=>!x.hidden).length===1,'可以仅查看同件冲突');$('pickBoth').click();
+  chooseSide('上壳.SLDPRT').value='manual';chooseSide('上壳.SLDPRT').dispatchEvent(new Event('change',{bubbles:true}));
+  await rpc('narrow');skin({...presets[2],font:17});await delay(120);
+  test(fitsTrash()&&$('resolutionRows').scrollWidth<=$('resolutionRows').clientWidth,'窄窗口深色大字体的合并表单无横向溢出');
+  await screen('sync-merge-dark');skin(presets[0]);await rpc('wide');await delay(130);
+  await action('resolveCreate');const combined=work(),beforeCombo=await syncFile('read');
+  test(combined.resolution?.reference&&combined.token!==alphaToken&&beforeCombo.text==='clip-left'&&beforeCombo.assembly==='local'&&beforeCombo.extra&&!beforeCombo.drawing,'独立副本组合选中的文件，并额外取出完整的手工对照目录');
+  await screen('sync-copy');closeModal();await syncFile('combine');
+  await action('commit');$('title').value='核对卡扣、开孔与支架配合';
+  denied=false;try{await action('sendCommit')}catch(e){denied=e.message.includes('SolidWorks')}
+  test(denied&&$('resolutionCheck')&&proj().commits.length===5,'工作分支之间合并也必须确认装配引用');
+  $('resolutionCheck').checked=true;await action('sendCommit');
+  const joined=byId('S05'),syncLog=await loadLog(proj());
+  test(joined.parents.join('+')==='S01+S04'&&syncLog.parents.S05.join('+')==='S01+S04'&&joined.resolved.ancestor==='R01'&&branch('main').head==='R01'&&!proj().releases.length,'提交是真实双亲 Git 节点，主线等待审批，正式版独立');
+  $('toast').hidden=true;await screen('sync-joined');await action('check');await action('approve',proj().reviews.at(-1).id);
+  await action('approveOK');
+  test(branch('main').head==='R02'&&byId('R02').parents.join('+')==='R01+S05'&&!proj().releases.length,'负责人独立审核两条路线的合并结果，未自动发布');
+  test(await deniedRpc('workComparison',{project:sharedId,version:'S04',main:joined.id,token:combined.token}),'已经包含的对方提交不能再次合入');
+  test((await syncFile('read',alphaToken)).text==='clip-left'&&(await syncFile('read',combined.token)).text==='clip and hole','原始工作目录与整理后的工作目录各自独立');
+  await rpc('nasOnline');
+  await sendSync('R02');
+  const approvedOid=oidOf(byId('R02'));
+  await switchUser('design-beta');await action('nas');await until(()=>!nasView.loading);
+  const approvedId=nasView.rows.find(x=>x.record.oid===approvedOid).id;
+  await action('nasFetch',approvedId);
+  test(nasView.fetch?.view?.fetch?.steps.length===2&&!nasView.rows.some(x=>x.record.version==='S05'),'回传审核结果只收取共享过的甲方版本，跳过私有整理节点');
+  await action('nasFetchOK');
+  const accepted=current();
+  test(accepted.key===joined.key&&accepted.parents.length===2&&accepted.parents.includes('S03')&&
+   accepted.parents.some(id=>byId(id).originOid===alphaOid)&&work().head==='S03'&&branch('main').head==='R01','审核结果回传保留乙的本机提交与甲的另一条路线，不覆盖乙的工作区或主线');
+  closeModal();test((await syncFile('read',betaToken)).text==='hole-right'&&workRelation(proj(),accepted).left===0,'乙收取汇合结果后仍可独立工作');
+  await screen('sync-return');
+  await sendSync('R01');
+  const cloneMain=nasView.rows.find(x=>x.record.oid===oidOf(byId('R01'))).record;
+  test(cloneMain.branch.startsWith('副本主线')&&cloneMain.projectId===sharedId,'副本发布本机主线不会冒充来源项目主线');
+  await remoteTick(proj());
+  test(remotePending(proj())&&remoteView(proj()).result.info.record===approvedId,'新共享的副本主线不会替代真正的主线订阅');
+  await switchUser('test-member');
+  test(!nasView.fetch&&!resolutionDraft&&!db.projects.some(x=>x.id===sharedId),'退出账号清除收取草稿和合并状态');
   test(errors.length===0,'未捕获界面错误检查');
   await report(true)
  }catch(e){await report(false,e)}

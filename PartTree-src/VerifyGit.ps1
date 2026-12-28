@@ -6,7 +6,7 @@ Checks the Git metadata in an isolated test run. -Root is the directory containi
 $dir = New-Item -ItemType Directory -Path ("..\outputs\check-" + [guid]::NewGuid().ToString('N'))
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $exe = Join-Path $dir.FullName 'NasChecks.exe'
-& $csc /nologo /codepage:65001 /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /main:PartTree.NasChecks "/out:$exe" Bootstrap.cs Store.cs GitRunner.cs GitHubLink.cs GitVault.cs LegacyImport.cs NasStore.cs NasProbe.cs NasChecks.cs
+& $csc /nologo /codepage:65001 /r:System.Web.Extensions.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /main:PartTree.NasChecks "/out:$exe" Bootstrap.cs Store.cs GitRunner.cs GitHubLink.cs GitVault.cs LegacyImport.cs NasStore.cs SharedGraph.cs NasProbe.cs NasChecks.cs
 if ($LASTEXITCODE) { throw 'Compilation failed' }
 & $exe
 if ($LASTEXITCODE) { throw 'Synthetic check failed' }

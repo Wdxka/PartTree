@@ -487,7 +487,10 @@ namespace PartTree {
                 return await Network(()=>candidate.Probe());
             }
             if(cmd=="nasList") { CheckNasGeneration(msg); var active=nas; var generation=nasGeneration;
-                return await Network(()=>active.List(Str(msg,"poll")!="yes"),true); }
+                return await Network(()=>{
+                    var data=active.List(Str(msg,"poll")!="yes");
+                    return new {rows=data.rows.Select(x=>x.Summary()).ToArray(),data.rejected};
+                },true); }
             if(cmd=="nasCheck") { CheckNasGeneration(msg); var active=nas;
                 return await Network(()=>active.Probe()); }
             if(cmd=="nasQueue"||cmd=="nasRule"||cmd=="nasEnqueue"||cmd=="nasCancel"||cmd=="nasUpload") {
@@ -580,6 +583,12 @@ namespace PartTree {
                     File.Copy(Path.Combine(dir,"part.sldprt"),Path.Combine(path,"压板.SLDPRT"));
                     File.Copy(Path.Combine(dir,"assembly.sldasm"),Path.Combine(path,"机械爪.SLDASM"));
                     File.Copy(Path.Combine(dir,"sheets.slddrw"),Path.Combine(path,"教学图纸.SLDDRW"));
+                } else if(Program.Testing&&Str(msg,"fixture")=="sync") {
+                    path=Path.Combine(Program.Home,"两机测试","手持终端");
+                    Directory.CreateDirectory(Path.Combine(path,"零件"));
+                    File.WriteAllText(Path.Combine(path,"终端.SLDASM"),"asm0");
+                    File.WriteAllText(Path.Combine(path,@"零件\上壳.SLDPRT"),"common0");
+                    File.WriteAllText(Path.Combine(path,"旧图.SLDDRW"),"drawing0");
                 } else if (Program.Testing) {
                     var other=Str(msg,"fixture")=="peer";
                     path = Path.Combine(Program.Home,other?"关联测试项目":Str(msg,"fixture")=="receiver"?"接收方项目":"fixture");
@@ -609,12 +618,13 @@ namespace PartTree {
                 int index=Number(msg,"release",-1);
                 return await Disk(()=>DeliveryPack.Create(store,gitVault,project,index,version,key,dest));
             }
-            if(cmd=="resolveFiles") {
+            if(cmd=="workComparison")return await Disk(()=>Resolution.WorkComparison(store,gitVault,project,version,Str(msg,"main"),token));
+            if(cmd=="resolveFiles"||cmd=="resolveWork") {
                 string dest=Program.Testing?Path.Combine(Program.Home,"copies"):await Pick(ExplorerPicker.Purpose.Copy);
                 if(dest==null)return null;
                 if(Program.Testing)Directory.CreateDirectory(dest);
                 return await Disk(()=>Resolution.Create(store,gitVault,project,version,Str(msg,"main"),
-                    Str(msg,"ancestor"),Str(msg,"review"),Str(msg,"choices"),dest));
+                    Str(msg,"ancestor"),Str(msg,"review"),Str(msg,"choices"),dest,cmd=="resolveWork"?token:null));
             }
             if (cmd=="copy") {
                 string dest = Program.Testing ? Path.Combine(Program.Home,"copies") : await Pick(ExplorerPicker.Purpose.Copy);
@@ -672,6 +682,30 @@ namespace PartTree {
                     File.Copy(Path.Combine(fixtures,"revision.sldprt"),Path.Combine(dir,"压板.SLDPRT"),true);
                     File.Copy(Path.Combine(fixtures,"part.sldprt"),Path.Combine(dir,"新增件.SLDPRT"));
                     return true;
+                }
+                if(cmd=="syncFixture") {
+                    var dir=store.Folder(token);
+                    var source=Path.Combine(Program.Home,"两机测试","手持终端");
+                    var part=Path.Combine(dir,@"零件\上壳.SLDPRT");
+                    var drawing=Path.Combine(dir,"旧图.SLDDRW");
+                    var step=Str(msg,"step");
+                    if(dir==source&&step=="left") {
+                        File.WriteAllText(part,"clip-left");
+                        File.WriteAllText(Path.Combine(dir,"终端.SLDASM"),"local");
+                    } else if(dir==source&&step=="dirty")File.WriteAllText(part,"unrecorded");
+                    else if(dir.StartsWith(Path.Combine(Program.Home,"remote-downloads")+"\\",StringComparison.OrdinalIgnoreCase)) {
+                        if(step=="right") {
+                            File.WriteAllText(part,"hole-right");
+                            File.Move(drawing,drawing+".bak");
+                        } else if(step=="next")File.WriteAllText(Path.Combine(dir,"支架.SLDPRT"),"support");
+                        else if(step=="advance")File.WriteAllText(Path.Combine(dir,"支架.SLDPRT"),"support2");
+                        else if(step!="read")throw new IOException();
+                    } else if(dir.StartsWith(Path.Combine(Program.Home,"copies")+"\\",StringComparison.OrdinalIgnoreCase)) {
+                        if(step=="combine")File.WriteAllText(part,"clip and hole");
+                        else if(step!="read")throw new IOException();
+                    } else if(dir!=source||step!="read")throw new IOException();
+                    return new {text=File.ReadAllText(part),assembly=File.ReadAllText(Path.Combine(dir,"终端.SLDASM")),
+                        drawing=File.Exists(drawing),extra=File.Exists(Path.Combine(dir,"支架.SLDPRT"))};
                 }
                 if (cmd=="peerChange") {
                     var dir=store.Folder(token);

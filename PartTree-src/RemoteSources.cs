@@ -14,11 +14,14 @@ namespace PartTree {
         }
         // Only create verified, content-addressed objects. An interrupted pull
         // may leave reusable objects, never a partial version or a modified CAD.
-        internal void ImportRemote(List<Entry> files,string key,Func<Entry,string> locate,CancellationToken stop,Action<string,long,long> progress) {
+        internal void ImportRemote(List<Entry> files,string key,Func<Entry,string> locate,CancellationToken stop,Action<string,long,long> progress,
+                HashSet<string> verified=null) {
             NasStore.CheckFiles(files);
             var body=Json().Serialize(files);
             if(Program.Hash(Program.Utf.GetBytes(body))!=key)throw new InvalidDataException("远端文件清单校验失败。");
-            var unique=files.GroupBy(f=>f.h).Select(g=>g.First()).ToList();
+            // A large assembly can share nearly all parts across dozens of
+            // revisions. Reuse only objects verified in this single transfer.
+            var unique=files.GroupBy(f=>f.h).Select(g=>g.First()).Where(e=>verified==null||!verified.Contains(e.h)).ToList();
             long total=unique.Sum(x=>x.size),done=0;
             foreach(var e in unique) {
                 stop.ThrowIfCancellationRequested();
@@ -46,6 +49,7 @@ namespace PartTree {
             string manifest=Path.Combine(manifests,key+".json");
             if(!File.Exists(manifest))Atomic(manifest,body);
             if(Digest(manifest)!=key)throw new InvalidDataException("本机版本清单校验失败。");
+            if(verified!=null)verified.UnionWith(unique.Select(e=>e.h));
         }
     }
 
@@ -59,9 +63,11 @@ namespace PartTree {
             public string branch {get;set;}
             public string repo {get;set;}
             public string gitBranch {get;set;}
+            public string anchor {get;set;}
+            public string[] others {get;set;}
         }
         public sealed class Info {
-            public string version,author,time,title,oid,record;
+            public string version,author,time,title,oid,record,sharedOid;
         }
         public sealed class Result {
             public string ticket,name,previous,notice,key;
@@ -70,13 +76,48 @@ namespace PartTree {
             public bool ready,changed;
             public object snapshot;
             public long download;
+            public SharedFetch fetch;
+            public int routes;
+            public bool paused;
         }
         sealed class Plan {
             public Result view;
             public List<Store.Entry> files;
             public DateTime expires;
-            public string identity;
+            public string identity,project,picked;
+            public bool history;
             public NasStore share;
+        }
+        // At most one transfer may finish before its UI transaction. Only
+        // retain immutable receipt data, never entire manifests or UI labels.
+        sealed class Receipt {
+            internal string oid,key,project,clone;
+            internal string[] parents;
+        }
+        readonly Dictionary<string,Receipt> receipts=new Dictionary<string,Receipt>();
+        internal bool VerifiedImport(GitVault.Project p,GitVault.Commit c) {
+            Receipt receipt;
+            lock(receipts) {
+                if(!receipts.TryGetValue(c.originRecord??"",out receipt)||c.key!=receipt.key||c.originOid!=receipt.oid)return false;
+            }
+            if(receipt.clone!=null)return p.shareId==receipt.clone&&c.b=="main"&&c.parents.Length==0;
+            if(receipt.project!=p.id||c.parents.Length!=receipt.parents.Length)return false;
+            for(int i=0;i<c.parents.Length;i++) {
+                string expected=receipt.parents[i];
+                var parent=p.commits.SingleOrDefault(x=>x.id==c.parents[i]);
+                if(parent==null||(expected.Length==40?parent.originOid:parent.id)!=expected)return false;
+            }
+            return true;
+        }
+        void Remember(Plan plan) {
+            var v=plan.view;
+            lock(receipts) {
+                receipts.Clear();
+                if(v.source.kind!="share")return;
+                if(v.previous=="")receipts.Add(v.info.record,new Receipt{oid=v.info.sharedOid,key=v.key,clone=v.source.sourceId});
+                else if(v.fetch!=null)foreach(var step in v.fetch.steps)
+                    receipts.Add(step.record,new Receipt{oid=step.oid,key=step.key,parents=step.parents.ToArray(),project=plan.project});
+            }
         }
         sealed class CachedFile { public string stamp,hash; }
         readonly Dictionary<string,Plan> tickets=new Dictionary<string,Plan>();
@@ -99,10 +140,6 @@ namespace PartTree {
             return result;
         }
         static DateTimeOffset Time(NasStore.Row r) { return DateTimeOffset.Parse(r.record.time,CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal); }
-        static NasStore.Row Latest(IEnumerable<NasStore.Row> records) {
-            return records.OrderByDescending(Time).ThenByDescending(x=>Int64.Parse(x.record.version.Substring(1),CultureInfo.InvariantCulture))
-                .ThenByDescending(x=>x.id,StringComparer.Ordinal).FirstOrDefault();
-        }
         internal object Branches(string repo,CancellationToken stop) {
             return github.Branches(repo,stop);
         }
@@ -110,9 +147,21 @@ namespace PartTree {
             var path=NasSettings.Normalize(root);
             store.CheckSource(path,null);
             var list=Library(path).List();
-            var rows=list.rows.GroupBy(x=>new{x.record.projectId,x.record.branch}).Select(group=>Latest(group))
-                .OrderByDescending(Time).ToArray();
-            return new {root=path,rows,rejected=list.rejected};
+            var catalog=new List<NasStore.Row>();
+            var forks=new Dictionary<string,int>();
+            foreach(var project in list.rows.GroupBy(x=>x.record.projectId)) {
+                var graph=new SharedGraph(project);
+                foreach(var branch in graph.rows.GroupBy(x=>x.record.branch)) {
+                    var heads=graph.Heads(branch);
+                    foreach(var row in heads) {
+                        catalog.Add(row.Summary());
+                        if(heads.Length>1)forks.Add(row.id,heads.Length);
+                    }
+                }
+            }
+            // Time determines presentation order only.
+            var rows=catalog.OrderByDescending(Time).ThenBy(x=>x.id,StringComparer.Ordinal).ToArray();
+            return new {root=path,rows,forks,rejected=list.rejected};
         }
         static Source Normalize(Source input) {
             if(input==null||(input.kind!="folder"&&input.kind!="share"))throw new InvalidDataException("请选择远端来源。");
@@ -120,7 +169,7 @@ namespace PartTree {
             if(shared&&(String.IsNullOrWhiteSpace(input.sourceId)||String.IsNullOrWhiteSpace(input.branch)))throw new InvalidDataException("请先选择共享项目和分支。");
             var repo=String.IsNullOrWhiteSpace(input.repo)?"":GitHubLink.Slug(input.repo.Trim());
             return new Source{kind=input.kind,root=NasSettings.Normalize(input.root),sourceId=shared?input.sourceId:"",
-                branch=shared?input.branch:"",repo=repo,gitBranch=repo==""?"":GitHubManifest.Branch(input.gitBranch)};
+                branch=shared?input.branch:"",anchor=shared?input.anchor:null,others=shared?input.others:null,repo=repo,gitBranch=repo==""?"":GitHubManifest.Branch(input.gitBranch)};
         }
         static void Guard(string path,bool folder) {
             var attr=File.GetAttributes(path);
@@ -237,12 +286,12 @@ namespace PartTree {
             }
             return actual.Count!=expected.Count?"NAS 中还有清单以外的 CAD 文件。":"";
         }
-        Plan Inspect(Source source,string previous,bool poll,CancellationToken stop) {
+        Plan Inspect(Source source,string previous,bool poll,CancellationToken stop,string project,string picked,bool history) {
             stop.ThrowIfCancellationRequested();
             var s=Normalize(source);
             store.CheckSource(s.root,null);
             var v=new Result{source=s,previous=previous??"",notice="",ready=true,ticket=""};
-            var plan=new Plan{view=v};
+            var plan=new Plan{view=v,project=project,picked=picked,history=history};
             GitHubManifest.Head gh=null;
             if(s.repo!="") {
                 gh=github.Read(s.repo,s.gitBranch);
@@ -255,8 +304,35 @@ namespace PartTree {
                 if(s.kind=="share") {
                     plan.share=Library(s.root);
                     var data=plan.share.List(!poll);
-                    var row=Latest(data.rows.Where(x=>x.record.projectId==s.sourceId&&x.record.branch==s.branch));
-                    if(row==null)throw new IOException("未找到已选的 PartTree 项目和分支，请检查来源。");
+                    var graph=plan.share.Graph(data,s.sourceId);
+                    var branch=graph.rows.Where(x=>x.record.branch==s.branch).ToArray();
+                    if(branch.Length==0)throw new IOException("未找到已选的 PartTree 项目和分支，请检查来源。");
+                    var heads=graph.Heads(branch);
+                    v.routes=heads.Length;
+                    NasStore.Row row;
+                    if(!String.IsNullOrEmpty(picked)) {
+                        row=branch.SingleOrDefault(x=>x.id==picked);
+                        if(row==null||(!history&&!heads.Any(x=>x.id==row.id)))
+                            throw new IOException("所选的共享版本已变化，请刷新后重新选择。");
+                    } else {
+                        var anchor=branch.FirstOrDefault(x=>x.id==s.anchor);
+                        bool hasBase=!String.IsNullOrEmpty(previous)&&!String.IsNullOrEmpty(project);
+                        var paths=graph.Follow(branch,heads,anchor,s.others);
+                        if(paths.Length!=1||hasBase&&(anchor==null||anchor.record.key!=previous||
+                            !graph.Contains(paths[0].record.oid,anchor.record.oid))||data.rejected!=0&&hasBase) {
+                            v.ready=false;v.paused=true;
+                            v.notice=heads.Length!=1?"同一分支有 "+heads.Length+" 条未汇合的路线。请选择要跟随的版本。":
+                                data.rejected!=0?"部分共享记录校验失败，请检查共享库后再选择版本。":
+                                "无法确认新版本继承自上次收取的提交，请重新选择路线。";
+                            v.name=branch[0].record.project;v.info=new Info();
+                            return plan;
+                        }
+                        row=paths[0];
+                    }
+                    if(!history) {
+                        s.others=heads.Where(x=>x.record.oid!=row.record.oid).Select(x=>x.id).ToArray();
+                        plan.identity+=":"+String.Join(",",s.others);
+                    }
                     var r=plan.share.Describe(row.id);
                     v.name=r.project;
                     plan.identity+=":"+row.id;
@@ -268,6 +344,14 @@ namespace PartTree {
                         v.notice="NAS 最新版本 "+r.version+" 与 GitHub "+gh.version.id+" 的文件清单不同，请等待同步或检查分支。";
                     } else plan.share.ReadManifest(r);
                     v.info.record=row.id;
+                    v.info.sharedOid=r.oid;
+                    if(v.notice==""&&!String.IsNullOrEmpty(project)&&
+                        (r.key!=v.previous||row.id!=s.anchor||!String.IsNullOrEmpty(picked))) {
+                        // A GitHub-pinned check covers this single manifest only.
+                        v.fetch=SharedFetch.Prepare(store,graph,row,project,history&&gh==null,!String.IsNullOrEmpty(picked),stop);
+                        v.fetch.Inspect(plan.share,store,plan.files,stop);
+                        plan.identity+=":"+v.fetch.Identity;
+                    }
                 } else {
                     v.name=Path.GetFileName(s.root);
                     var items=Inventory(s.root,stop,gh!=null);
@@ -290,16 +374,18 @@ namespace PartTree {
             if(plan.files.Any(e=>!Store.Cad(e.p)))throw new InvalidDataException("清单包含临时文件。");
             v.key=Hash(plan.files);
             if(gh!=null&&gh.version.key!=v.key)throw new InvalidDataException("GitHub 文件清单不是 PartTree 标准格式。");
-            v.changed=v.previous!=v.key;
+            v.changed=v.previous!=v.key||v.fetch!=null&&v.fetch.steps.Count>0&&!String.IsNullOrEmpty(picked);
             v.ready=v.notice=="";
             v.snapshot=store.Changes(v.previous,v.key,plan.files);
             v.download=plan.files.GroupBy(e=>e.h).Select(g=>g.First()).Where(e=>!File.Exists(store.ObjectPath(e.h))).Sum(e=>e.size);
+            if(v.fetch!=null&&v.fetch.steps.Count>0)v.download=v.fetch.download;
             plan.identity+=":"+v.key;
             stop.ThrowIfCancellationRequested();
             return plan;
         }
-        public Result Check(Source source,string previous,bool poll,CancellationToken stop) {
-            var plan=Inspect(source,previous,poll,stop);
+        public Result Check(Source source,string previous,bool poll,CancellationToken stop,
+                string project="",string picked="",bool history=false) {
+            var plan=Inspect(source,previous,poll,stop,project,picked,history);
             var view=plan.view;
             if(view.ready&&view.changed) {
                 foreach(var id in tickets.Where(x=>x.Value.expires<DateTime.UtcNow).Select(x=>x.Key).ToList())tickets.Remove(id);
@@ -311,7 +397,7 @@ namespace PartTree {
             return view;
         }
         void Confirm(Plan plan,CancellationToken stop) {
-            var current=Inspect(plan.view.source,plan.view.previous,true,stop);
+            var current=Inspect(plan.view.source,plan.view.previous,true,stop,plan.project,plan.picked,plan.history);
             if(!current.view.ready||current.identity!=plan.identity)throw new IOException("远端在对比后发生变化，请重新拉取对比。");
         }
         public Result Pull(string ticket,string previous,string target,CancellationToken stop) {
@@ -323,8 +409,11 @@ namespace PartTree {
             if(String.IsNullOrEmpty(previous)!=(target!=null))throw new InvalidDataException("首次连接需要本地工作目录。");
             store.CheckSource(v.source.root,target);
             Confirm(plan,stop);
-            store.ImportRemote(plan.files,v.key,e=>plan.share==null?Locate(v.source.root,e.p):plan.share.ObjectFile(e),stop,Progress);
+            if(v.fetch!=null&&v.fetch.steps.Count>0)v.fetch.Import(plan.share,store,stop,Progress);
+            else store.ImportRemote(plan.files,v.key,e=>plan.share==null?Locate(v.source.root,e.p):plan.share.ObjectFile(e),stop,Progress);
             Confirm(plan,stop);
+            stop.ThrowIfCancellationRequested();
+            Remember(plan);
             v.ticket="";
             return v;
         }

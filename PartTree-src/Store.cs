@@ -75,8 +75,20 @@ namespace PartTree {
                     f.Write(bytes, 0, bytes.Length);
                     f.Flush(true);
                 }
-                if (File.Exists(file)) File.Replace(temp,file,file + ".bak",true);
-                else File.Move(temp,file);
+                if (!File.Exists(file)) { File.Move(temp,file);return; }
+                // A short-lived reader of either name can prevent Windows
+                // ReplaceFile from rotating the backup (including error 1175).
+                // Retry only the atomic operation while both inputs remain.
+                // Never delete the old file or fall back to an in-place write.
+                for(int attempt=0;;attempt++) {
+                    try { File.Replace(temp,file,file+".bak",true);return; }
+                    catch(Exception error) {
+                        int code=error.HResult&0xffff;
+                        if(attempt>=5||!(error is IOException||error is UnauthorizedAccessException)||
+                            (code!=32&&code!=33&&code!=1175&&code!=5)||!File.Exists(file)||!File.Exists(temp))throw;
+                        System.Threading.Thread.Sleep(20*(attempt+1));
+                    }
+                }
             } finally { if (File.Exists(temp)) File.Delete(temp); }
         }
         static string DirPath(string dir) { return Path.GetFullPath(dir).TrimEnd('\\') + "\\"; }
@@ -243,7 +255,20 @@ namespace PartTree {
                     if (Digest(path) != entry.h) throw new IOException("副本校验失败。 " + entry.p);
                 }
                 stop.ThrowIfCancellationRequested();
-                Directory.Move(temp,final);
+                // Explorer and file indexers may briefly hold a newly written
+                // child without FILE_SHARE_DELETE. Retry only the final rename
+                // of this operation's own verified, uniquely named directory.
+                for(int attempt=0;;attempt++) {
+                    stop.ThrowIfCancellationRequested();
+                    try { Directory.Move(temp,final);break; }
+                    catch(Exception ex) {
+                        int code=ex.HResult&0xffff;
+                        if(!(ex is IOException||ex is UnauthorizedAccessException)||attempt>=6||
+                           (code!=5&&code!=32&&code!=33)||Directory.Exists(final)||File.Exists(final)||
+                           !Directory.Exists(temp)||(File.GetAttributes(temp)&FileAttributes.ReparsePoint)!=0)throw;
+                        if(stop.WaitHandle.WaitOne(20<<attempt))stop.ThrowIfCancellationRequested();
+                    }
+                }
                 return final;
             } catch (Exception ex) { throw new IOException("取出未完成，原文件未改动。未完成的副本位于 " + temp + "。 " + ex.Message); }
         }

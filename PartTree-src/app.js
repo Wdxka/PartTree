@@ -74,6 +74,7 @@ function modal(title,body,actions=''){
 function closeModal(){
  if(!$('dialog').open)return;
  if(!remoteClose())return;
+ if($('dialog').querySelector('[data-act=nasFetchOK]'))nasView.fetch=null;
  if(typeof disposePreview==='function')disposePreview();
  if($('dialog').querySelector('#mode'))skin(db.skin);
  $('dialog').close()
@@ -344,7 +345,7 @@ function historyPage(){
  <div class="find">${icon('search')}<input id="query" type="search" placeholder="版本、文件、编码或提交人" aria-label="搜索版本、文件、编码或提交人" value="${esc(query)}"></div>
  ${btn('bookmarks',bookmarkOnly?'显示全部':'关键节点','tag','small')}${focusFile?btn('clearFile','项目视角','close','small'):btn('file','按文件查看','box','small')}</div>
  ${focusFile?'<div class="note ell" title="'+esc(focusFile)+'">文件历史　'+esc(focusFile)+'</div>':''}
- <div class="headings"><div>分支图</div><div>版本与变更</div><div>提交人 / 时间</div></div>
+ <div class="headings"><div>分支图</div><div>版本与变更</div><div>作者 / 时间</div></div>
  <div id="list" class="scroll"></div></div><div class="pane detail" id="detail"></div></div>`;
  const info=$('page').querySelector('.pagehead p');
  info.innerHTML='工作分支　'+btn('switchWork',work().name,'down','link branchName')+
@@ -360,7 +361,7 @@ function historyPage(){
 function graph(){
  const p=proj(), map=new Map(p.branches.map((b,i)=>[b.id,i]));
  const codes=query?new Map(p.codes.map(x=>[fileKey(x.p),x.code])):null;
- let rows=p.commits.slice().reverse().filter(c=>(!filter||c.b===filter||branch(filter)?.head===c.id)&&(!bookmarkOnly||p.bookmarks?.includes(c.id))&&(!focusFile||c.changes.some(x=>x.p===focusFile))&&(!query||[c.id,c.title,c.user,branch(c.b).name,...c.changes.flatMap(x=>[x.p,codes.get(fileKey(x.p))])].join(' ').toLowerCase().includes(query.trim().toLowerCase())));
+ let rows=p.commits.slice().reverse().filter(c=>(!filter||c.b===filter||branch(filter)?.head===c.id)&&(!bookmarkOnly||p.bookmarks?.includes(c.id))&&(!focusFile||c.changes.some(x=>x.p===focusFile))&&(!query||[c.id,c.title,c.user,c.remoteSource?.author,c.originOid,branch(c.b).name,...c.changes.flatMap(x=>[x.p,codes.get(fileKey(x.p))])].join(' ').toLowerCase().includes(query.trim().toLowerCase())));
  const active=[...new Set(rows.map(c=>c.b))].sort((a,b)=>map.get(a)-map.get(b));
  const width=Math.min(innerWidth<1060?88:140,Math.max(74,50+active.length*16));
  $('list').parentElement.style.setProperty('--graph',width+'px');
@@ -385,10 +386,12 @@ function graph(){
   if(c.parents.length>1)dots+=`<circle cx="${xx}" cy="${yy}" r="2.5" fill="${col}"/>`;
  });
  const html=rows.map((c,i)=>{
+  const source=c.remoteSource?.author&&c.b!=='main'?c.remoteSource:null;
+  const author=source?.author||c.user,stamp=source?.time||c.time;
   const release=p.releases.find(r=>r.ref===c.id),approval=p.reviews.find(r=>r.ref===c.id&&r.status==='待审核');
   return `<button class="commit ${c.id===selected?'sel':''}" data-act="node" data-id="${esc(c.id)}"><span></span><div class="grow"><span class="ctitle ell" title="${esc(c.title)}">${esc(c.title)}</span>
   <div class="tags"><span class="mono">${esc(c.id)}</span><span class="tag" style="--tag:${color(c.b)}">${icon(c.parents.length>1?'merge':'tree')}<span class="ell">${esc(branch(c.b).name)}</span></span>${p.bookmarks?.includes(c.id)?tag('关键节点','good','tag'):''}${c.engineering?tag(engineeringLabel(engineeringTypes,c.engineering.type),'gray'):''}${release?tag('正式版','good','tag'):approval?tag('待审核','amber'):c.auto?tag('自动','gray'):''}</div></div>
-  <div class="by grow"><div class="ell" title="${esc(c.user)}">${esc(c.user)}</div><small>${fmt(c.time)}</small></div></button>`;
+  <div class="by grow"><div class="ell" title="${esc(source?author+' · 本机接收人 '+c.user:c.user)}">${esc(author)}</div><small>${fmt(stamp)}</small></div></button>`;
  }).join('');
  const old=$('list').scrollTop;
  $('list').innerHTML=`<div class="graph"><svg class="lanes" width="${width}" height="${rows.length*h}" fill="none" stroke-linejoin="round" stroke-linecap="round">${lines+dots}</svg>${html}</div>`;
@@ -444,19 +447,41 @@ const engineeringImpacts=[['low','低'],['medium','中'],['high','高']];
 const engineeringChecks=[['pending','待验证'],['verified','已验证'],['na','不适用']];
 const engineeringLabel=(list,key)=>list.find(x=>x[0]===key)?.[1]||key||'未填写';
 const releaseChecks=[['model','模型已重建，特征树和材料无错误'],['references','装配体外部引用已核对'],['drawing','工程图、标题栏和版本标记已核对'],['bom','BOM、材料和制造要求已核对'],['owner','项目负责人已确认发布范围']];
+// Work out the relation from the verified local DAG. The source's display
+// number and timestamp may coincide with an unrelated local submission.
+function workRelation(p,other){
+ const parents=gitCache.get(p.id)?.parents||Object.fromEntries(p.commits.map(c=>[c.id,c.parents]));
+ const ancestors=id=>{
+  const found=new Set(),next=[id];
+  while(next.length){
+   const tip=next.pop();
+   if(found.has(tip))continue;
+   found.add(tip);next.push(...parents[tip]||[])
+  }
+  return found
+ };
+ const a=ancestors(work().head),b=ancestors(other.id);
+ const left=[...a].filter(i=>!b.has(i)).length,right=[...b].filter(i=>!a.has(i)).length;
+ return {left,right,included:a.has(other.id),label:a.has(other.id)?'工作分支已包含':left?'双方都有新提交':'对方有新提交'}
+}
 function details(){
  const c=current(),p=proj(),b=branch(c.b),r=p.reviews.find(r=>r.ref===c.id),pub=p.releases.find(r=>r.ref===c.id);
+ const relation=b.tracking?workRelation(p,c):null;
+ const mergeable=relation&&!relation.included;
  const foot=(p.demo?btn('demo','操作演练','demo'):btn('copy','取出副本','copy'))+
- (b.tracking?btn('new','创建工作副本','tree','primary'):c.b==='main'?btn('check','审核与发布','tag','primary'):r?.status==='待审核'?btn('check','查看审核','check','primary'):!r&&!c.auto?btn('apply','申请合并','merge','primary'):btn('file','版本文件','file','primary'));
+ (mergeable?btn('workMerge','合并到新副本','merge','primary',c.id):b.tracking?btn('new','创建工作副本','tree','primary'):c.b==='main'?btn('check','审核与发布','tag','primary'):r?.status==='待审核'?btn('check','查看审核','check','primary'):!r&&!c.auto?btn('apply','申请合并','merge','primary'):btn('file','版本文件','file','primary'));
  $('detail').innerHTML=`<div class="dhead row between"><h3 class="mono">${esc(c.id)}</h3><button class="icon-btn marker ${p.bookmarks?.includes(c.id)?'marked':''}" data-act="toggleBookmark" aria-pressed="${!!p.bookmarks?.includes(c.id)}" title="${p.bookmarks?.includes(c.id)?'取消关键节点':'标为关键节点'}">${icon('tag')}关键节点</button>${btn('meetingOpen','版本对比','meeting','link small',c.id)}</div><div class="scroll padded">
- <div class="row wrap">${tag(b.name,'','tree')}${r?tag(r.status,r.status==='已合入'?'good':'amber'):''}${pub?tag(pub.name,'good','tag'):''}</div>
- <h2>${esc(c.title)}</h2><small>${esc(c.user)}　·　${new Date(c.time).toLocaleString('zh-CN',{hour12:false})}</small>
+ <div class="row wrap">${tag(b.name,'','tree')}${b.tracking?tag('只读','gray'):''}${r?tag(r.status,r.status==='已合入'?'good':'amber'):''}${pub?tag(pub.name,'good','tag'):''}</div>
+ <h2>${esc(c.title)}</h2><small>${b.tracking?'本机接收人　':''}${esc(c.user)}　·　${new Date(c.time).toLocaleString('zh-CN',{hour12:false})}</small>
+ ${relation?`<div class="sync-relation"><div class="row wrap">${tag(relation.label,relation.included?'good':relation.left?'amber':'')}<small>与工作版本 ${esc(work().head)} 相比</small></div>
+ <div class="row wrap"><span>本机独有 <b>${relation.left}</b></span><span>对方独有 <b>${relation.right}</b></span><small>按提交计</small></div>
+ <div class="row wrap">${btn('remoteCompareWork','对比文件','meeting','link small',c.id)}${mergeable?btn('new','只用此版工作','tree','link small'):''}</div></div>`:''}
  ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+'<div class="row wrap">'+(previewEnabled()?btn('previewVersion','模型预览','eye','small link'):'')+btn('nasShare','共享此版本到 NAS','nas','small link')+'</div>'}
  ${fact('来源版本',c.parents.join(' + ')||'初始快照')}${fact('文件总量',c.count+' 个　·　'+size(c.bytes))}
  ${c.engineering?`<div class="engineering-detail"><b>工程变更</b><div class="row wrap">${tag(engineeringLabel(engineeringTypes,c.engineering.type),'','check')}${tag('影响 '+engineeringLabel(engineeringImpacts,c.engineering.impact),c.engineering.impact==='high'?'amber':'gray')}${tag(engineeringLabel(engineeringChecks,c.engineering.verification),c.engineering.verification==='verified'?'good':'amber')}</div>${c.engineering.reason?'<small>变更原因　'+esc(c.engineering.reason)+'</small>':''}${c.engineering.scope?'<small>影响范围　'+esc(c.engineering.scope)+'</small>':''}${c.engineering.evidence?'<small>验证方法　'+esc(c.engineering.evidence)+'</small>':''}</div>`:''}
  ${remoteOriginDetail(c)}
  ${c.received?'<div class="engineering-detail"><b>NAS 接收来源</b><small>'+esc(c.received.project+' · '+c.received.branch+' · '+c.received.version)+'</small><small>共享署名　'+esc(c.received.author)+'</small><small>来源 Git　'+esc(c.received.oid.slice(0,12))+'</small></div>':''}
- ${c.resolved?'<div class="engineering-detail"><b>人工整理 · '+esc(c.resolved.main)+' + '+esc(c.resolved.version)+'</b>'+Object.entries(c.resolved.choices).map(([file,v])=>'<small>'+esc(file+' · '+resolutionLabels[v])+'</small>').join('')+'</div>':''}
+ ${c.resolved?'<div class="engineering-detail"><b>人工整理 · '+esc(c.resolved.main)+' + '+esc(c.resolved.version)+'</b>'+Object.entries(c.resolved.choices).map(([file,v])=>'<small>'+esc(file+' · '+(c.resolved.work?workLabels:resolutionLabels)[v])+'</small>').join('')+'</div>':''}
  ${c.sharedChecks?.length?'<div class="engineering-detail"><b>共用件处理记录</b>'+c.sharedChecks.map(x=>'<small>'+esc(x.file+' · '+impactLabels[x.mode]+' · '+x.names.join('、'))+'</small>').join('')+'</div>':''}
  ${!p.demo&&b.path?fact('工作目录',b.path)+btn('folder','打开目录','file','link small',b.id):''}
  ${r?.reason?'<div class="note">驳回理由　'+esc(r.reason)+'</div>':''}
@@ -580,7 +605,7 @@ async function beginCommit(){
  while(ref?.auto&&ref.b===b.id)ref=byId(ref.parents[0]);
  if(!ref)throw Error('找不到分支基准，请检查历史。');
  const diff=p.demo?{key:uid(),changes:[{p:p.files[1].p,op:'修改'}],count:7,bytes:last.bytes}:await wait('正在读取工作目录并比对版本…',()=>rpc('capture',{token:b.token,key:ref.key}));
- if(!diff.changes.length){toast('与上次手动版本内容相同，未重复提交。');return}
+ if(!diff.changes.length&&!(b.resolution?.work&&!b.resolution.completed)){toast('与上次手动版本内容相同，未重复提交。');return}
  draft={project:p.id,b:b.id,head:last.id,base:ref.id,data:diff};
  const typeOptions=engineeringTypes.map(x=>`<option value="${x[0]}">${x[1]}</option>`).join('');
  const impactOptions=engineeringImpacts.map(x=>`<option value="${x[0]}" ${x[0]==='medium'?'selected':''}>${x[1]}</option>`).join('');
@@ -621,7 +646,7 @@ async function commitOK(apply){
    $('commitPreview').scrollIntoView({block:'nearest'});
    throw Error(fresh.changes.length?'填写期间文件又发生变化。预览已更新，说明已保留，请重新核对后再提交。':'文件已恢复到基准版本，没有可提交的变更。')
   }
-  if(!fresh.changes.length)throw Error('当前没有可提交的变更。')
+  if(!fresh.changes.length&&!(b.resolution?.work&&!b.resolution.completed))throw Error('当前没有可提交的变更。')
  }
  if($('resolutionCheck')&&!$('resolutionCheck').checked)throw Error('请在 SolidWorks 完成人工整理核对后勾选确认。');
  const sharedChecks=draft.impacts.map((x,i)=>{
@@ -633,7 +658,7 @@ async function commitOK(apply){
  const c=addCommit({...draft.data,engineering,sharedChecks},title,false,apply);
  if(b.resolution&&!b.resolution.completed){
   c.parents.push(b.resolution.version);
-  c.resolved={main:b.resolution.main,version:b.resolution.version,choices:b.resolution.choices};
+  c.resolved={main:b.resolution.main,version:b.resolution.version,ancestor:b.resolution.ancestor,work:b.resolution.work,choices:b.resolution.choices};
   b.resolution.completed=c.id
  }
  if(sharedChecks.length){
@@ -662,6 +687,8 @@ async function decide(approve){
   if(r.base!==m.head)throw Error('主线已更新，请从当前主线新建分支，人工核对改动后再提交。');
   const id=nextId(true);
   p.commits.push({...c,id,b:'main',parents:[m.head,r.ref],time:now(),user:decisionUser(p),title:'合入 · '+c.title,auto:false});
+  const merged=p.commits.at(-1);
+  delete merged.originOid;delete merged.originRecord;
   m.head=id;r.status='已合入';r.result=id;b.initialBase??=b.base;b.base=id;
   if(c.resolved&&$('closeSource')?.checked){
    const previous=p.reviews.find(x=>x.ref===c.resolved.version&&x.status==='待审核');
@@ -711,8 +738,8 @@ function usageFlow(start){
  const boxes=[[24,160,1232,634],[24,802,1232,676],[24,1486,1232,652],[0,0,1280,2196]];
  const alt=[
   '本机项目可直接导入。新项目点连接远端仓库，已有项目点远端仓库。选择共享项目或普通 SW 文件夹，核对后再拉取。',
-  '默认每 30 秒检查一次。先核对差异再拉取到只读分支，创建新的工作副本后再改图。异常时等待同步再比较。',
-  '在工作副本中改图、提交并申请合并，负责人审核后合入主线。驳回生成待办，冲突人工整理。正式版单独发布后可导出交付包。'
+  '默认每 30 秒检查一次。可在远端仓库跟随选定路线，也可在 NAS 共享收取分支。遇到新的分叉时暂停自动拉取，请核对路线。',
+  '在新副本合并双方修改，核对 SolidWorks 引用，提交并申请合并。负责人审核后合入主线。驳回生成待办。正式版单独发布后可导出交付包。'
  ];
  modal('使用流程图 · PartTree '+env.appVersion,
   '<div id="usageMap"><div class="row wrap guide-tabs">'+sections.map((name,i)=>btn('flowStep',name,'','small',i)).join('')+
@@ -884,7 +911,8 @@ async function action(a,id){
   modal('审核合入主线',`<h3>${esc(ref.title)}</h3><div class="note">${esc(ref.id)}　→　${esc(m.head)}　·　${ref.count} 个文件</div><p>采用送审节点的完整文件清单作为新主线。历史版本保留，不覆盖任何工作目录。请先核对文件差异。</p>`,confirmButtons('approveOK','确认合入'));break
  }
  case 'resolve':requireOwner(p);return openResolution();
- case 'resolveCreate':requireOwner(p);return makeResolution();
+ case 'workMerge':return mergeWork(id);
+ case 'resolveCreate':if(!resolutionDraft?.work)requireOwner(p);return makeResolution();
  case 'resolutionInfo':return showResolution(work());
  case 'approveOK':await decide(true);break;
  case 'rejectOK':await decide(false);break;

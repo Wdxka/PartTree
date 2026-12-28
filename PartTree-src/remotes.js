@@ -14,7 +14,7 @@ const remoteName=s=>s.kind==='share'?'PartTree 共享项目':'普通 SW 文件�
 const remoteAutoText='自动拉取到只读分支';
 const remoteStamp=t=>t&&!isNaN(Date.parse(t))?fmt(t):'';
 function resetRemotes(){
- remoteViews=new WeakMap();remoteSession++;remoteRunning=remoteForm=null;remotePolling=false
+ remoteViews=new WeakMap();remoteSession++;nasView.fetch=null;remoteRunning=remoteForm=null;remotePolling=false
 }
 function remoteLabel(p){
  if(!p?.remote)return '';
@@ -144,7 +144,7 @@ function remoteLocationMarkup(d,share){
  return entry+summary+`<small hidden id="remotePathTip">${tip}</small></div>`
 }
 function remoteInvalidate(d){
- d.location=null;d.branch=d.sourceId='';d.result=null;
+ d.location=null;d.anchor=d.branch=d.sourceId='';d.result=null;
  $('sourceSummary')?.remove();$('remotePathTip').hidden=false;
  if(d.list){
   d.list=null;$('dialog').querySelector('.remote-list')?.remove();
@@ -197,8 +197,9 @@ function remotePathShortcut(){
 }
 function remoteWizard(d){
  const share=d.kind==='share',rows=d.list?.rows||[];
- const choose=rows.findIndex(x=>x.record.projectId===d.sourceId&&x.record.branch===d.branch);
- const list=share&&d.list?`<div class="remote-list">${rows.length?field('共享项目与分支 · '+rows.length+' 项',`<select id="remoteBranch">${rows.map(({record:r},i)=>`<option value="${i}" ${i===choose?'selected':''}>${esc([r.project,r.branch,r.version,r.author,'#'+r.projectId.slice(0,8)].join('  ·  '))}</option>`).join('')}</select>`):'<p class="hint">未找到共享版本。请选择含 PartTree-v1 的上级目录，或切换到普通 SW 文件夹。</p>'}${d.list.rejected?'<small>已跳过 '+d.list.rejected+' 条异常记录。</small>':''}</div>`:'';
+ let choose=rows.findIndex(x=>x.id===d.anchor);
+ if(choose<0)choose=rows.findIndex(x=>x.record.projectId===d.sourceId&&x.record.branch===d.branch);
+ const list=share&&d.list?`<div class="remote-list">${rows.length?field('共享项目与分支 · '+rows.length+' 项',`<select id="remoteBranch">${rows.map(({id,record:r},i)=>`<option value="${i}" ${i===choose?'selected':''}>${esc([d.list.forks?.[id]?'分叉 · '+r.project:r.project,r.branch,r.version,r.author,r.oid.slice(0,9)].join('  ·  '))}</option>`).join('')}</select>`)+'<div id="remoteRoute"></div>':'<p class="hint">未找到共享版本。请选择含 PartTree-v1 的上级目录，或切换到普通 SW 文件夹。</p>'}${d.list.rejected?'<small>已跳过 '+d.list.rejected+' 条异常记录。</small>':''}</div>`:'';
  const needsList=share&&!d.list?.rows?.length;
  modal(d.p?(d.r?'更改远端来源':'绑定当前项目'):'连接远端仓库',remoteFrame(`
   ${d.p?'<div class="row">'+tag(d.p.name,'','box')+'<small>与本机 '+esc(remoteBase(d.p).id)+' 对比</small></div>':''}
@@ -214,7 +215,21 @@ function remoteWizard(d){
  `),btn('cancel','取消')+(share&&d.list?.rows?.length?btn('remoteBrowse','重新读取','refresh'):'')+btn(needsList?'remoteBrowse':'remoteCompare',needsList?'读取共享项目':'拉取对比',needsList?'nas':'refresh','primary'));
  showRemoteBranches(d);
  $('remoteRepo').addEventListener('input',()=>{d.refs=null;showRemoteBranches(d)});
- $('remoteBranch')?.addEventListener('change',()=>showRemoteBranches(d));
+ const route=()=>{
+  const row=rows[$('remoteBranch').value],r=row.record,n=d.list.forks?.[row.id];
+  $('remoteRoute').innerHTML=`<small>${esc(r.title)} · ${esc(remoteStamp(r.time))} · 项目 #${esc(r.projectId.slice(0,8))}</small>`+
+   (n?`<div class="remote-warning"><b>同名分支有 ${n} 条路线</b> · 确认后只跟随所选路线，其他路线仍会保留。</div>
+   <div class="route-options" role="group" aria-label="选择后续跟随的路线">${rows.map(({record:item,id},i)=>{
+    if(item.projectId!==r.projectId||item.branch!==r.branch)return '';
+    return `<button type="button" aria-pressed="${id===row.id}" data-route="${i}">${icon(id===row.id?'ok':'tree')}<span class="grow"><span class="row wrap"><b>${esc(item.author)}</b><span>${esc(item.version)}</span><span class="mono">${esc(item.oid.slice(0,9))}</span></span><small>${esc(item.title)}</small></span></button>`
+   }).join('')}</div>`:'');
+  $('remoteRoute').querySelectorAll('[data-route]').forEach(button=>button.onclick=()=>{
+   const index=button.dataset.route;
+   $('remoteBranch').value=index;route();showRemoteBranches(d);
+   $('remoteRoute').querySelector('[data-route="'+index+'"]')?.focus({preventScroll:true})
+  })
+ };
+ if($('remoteBranch')){route();$('remoteBranch').addEventListener('change',()=>{route();showRemoteBranches(d)})}
  $('remoteGitBranch').addEventListener('input',()=>{if($('remoteGitChoice'))$('remoteGitChoice').value=''});
  const path=$('remoteRoot');
  const home=$('dialog').querySelector('[data-act=remoteHome]');
@@ -267,7 +282,7 @@ function remoteFields(){
  const d=remoteForm;
  d.root=$('remoteRoot').value.trim();d.repo=$('remoteRepo').value.trim();d.gitBranch=$('remoteGitBranch').value.trim()||'main';
  const row=d.list?.rows?.[$('remoteBranch')?.value];
- if(row){d.sourceId=row.record.projectId;d.branch=row.record.branch}
+ if(row){d.sourceId=row.record.projectId;d.branch=row.record.branch;d.anchor=row.id}
  return d
 }
 async function remoteBrowse(){
@@ -295,7 +310,7 @@ async function remoteCompare(){
  if(remotePathShortcut()&&!d.location)return inspectLocation(d.root);
  if(d.kind==='share'&&!$('remoteBranch'))return remoteBrowse();
  const result=await remoteJob(p,d.repo?'读取 GitHub 清单并核对 NAS':'读取 NAS 并对比文件',true,async job=>{
-  const v=await rpc('remoteCheck',{request:job.request,source:JSON.stringify(remoteSource(d)),previous:p?remoteBase(p).key:''});
+  const v=await rpc('remoteCheck',{request:job.request,source:JSON.stringify(remoteSource(d)),previous:p?remoteBase(p).key:'',project:p?.id||'',picked:d.kind==='share'?d.anchor:''});
   if(remoteLive(job))return v
  });
  if(!result||remoteForm!==d)return;
@@ -315,12 +330,14 @@ function remoteSummary(v){
   ${i.author?'<small>'+esc([i.author,remoteStamp(i.time),i.title].filter(Boolean).join('　·　'))+'</small>':''}</div>`
 }
 function remoteDiff(v){
+ if(v.paused)return '<div class="remote-warning" role="status"><b>已暂停自动拉取</b><p>'+esc(v.notice)+'</p>'+btn('remoteRoutes','选择共享路线','tree','small')+'</div>';
  const files=v.snapshot.changes,n=op=>files.filter(c=>c.op===op).length;
  return `<div class="remote-diff">
-  <div class="row wrap between"><b>${v.changed?(v.previous?'CAD 文件有更新':'待拉取的 CAD 文件'):'CAD 文件已是最新'}</b><small>共 ${v.snapshot.count} 个文件 · ${size(v.snapshot.bytes)}</small></div>
+  <div class="row wrap between"><b>${v.changed?(!v.previous?'待拉取的 CAD 文件':files.length?'CAD 文件有更新':'文件内容相同，保留独立提交'):'CAD 文件已是最新'}</b><small>共 ${v.snapshot.count} 个文件 · ${size(v.snapshot.bytes)}</small></div>
   ${files.length?`<div class="row wrap">${tag('新增 '+n('新增'),'good')}${tag('修改 '+n('修改'))}${tag('移除 '+n('移除'),'amber')}<div class="grow"></div><small>预计下载 ${size(v.download)}</small></div>
     ${files.length>10?'<input id="remoteSearch" type="search" placeholder="按相对路径或变更类型筛选" aria-label="筛选变更">':''}
     <div class="remote-files" id="remoteFiles"></div>`:''}
+  ${v.fetch?.byContent?'<p class="remote-warning">仅找到清单一致的主线 '+esc(v.fetch.basis)+'，请确认它就是共同基准。</p>':''}
   ${v.older?'<p class="remote-warning">远端版本早于上次拉取的版本，可能已回退。自动拉取已暂停，请先核对。</p>':''}
   ${v.notice?'<p class="remote-warning">'+esc(v.notice)+' 已暂停拉取。</p>':''}</div>`
 }
@@ -353,18 +370,18 @@ function remotePanel(p){
  if(!p.remote)return remoteSetup(p);
  const r=p.remote,s=r.source,state=remoteView(p),v=state.result,b=remoteTrack(p),c=remoteBase(p),active=remoteRunning?.p===p;
  if(!b||!c)throw Error('远端分支记录不完整，请核对本机版本库。');
- const status=state.working||state.error&&'上次检查失败'||v?.notice&&'等待同步'||v?.older&&'版本回退'||v?.changed&&'有更新'||v&&'已是最新'||'待检查';
+ const status=state.working||state.error&&'上次检查失败'||v?.paused&&'待选择路线'||v?.notice&&'等待同步'||v?.older&&'版本回退'||v?.changed&&'有更新'||v&&'已是最新'||'待检查';
  const apply=!active&&!state.error&&v?.ready&&v.changed&&v.ticket&&v.previous===c.key;
  const body=`<div class="remote-current" id="remoteCurrent" data-project="${esc(p.id)}">
   <div class="row"><b class="grow ell">${esc(p.name)}</b>${tag(status,state.error||v?.notice||v?.older?'amber':v?.changed?'':'good')}</div>
   <small>${esc(remoteName(s))}　·　${esc(s.root)}${s.branch?'　·　'+esc(s.branch):''}</small>
   ${s.repo?'<small>GitHub　'+esc(s.repo+' / '+s.gitBranch)+'</small>':''}
-  <div class="row wrap">${btn('remoteHistory','本机远端分支 '+c.id,'tree','small')}${c.id!==work().head?btn('remoteMeeting','与工作版本对比','meeting','link small'):''}<div class="grow"></div>${btn('remoteEdit','更改来源','settings','link small')}</div>
+  <div class="row wrap">${btn('remoteHistory','本机远端分支 '+c.id,'tree','small')}${c.id!==work().head?btn('remoteMeeting','与工作版本对比','meeting','link small')+(branch(c.b)?.tracking&&!workRelation(p,c).included?btn('workMerge','合并到新副本','merge','small',c.id):''):''}<div class="grow"></div>${btn('remoteEdit','更改来源','settings','link small')}</div>
  </div>
  <div class="row between wrap remote-options"><div class="grow"><b>${r.auto?'自动拉取':'仅提醒我'}</b><small>每 ${db.interval} 秒检查　·　${state.last?'上次检查 '+remoteStamp(state.last):'上次同步 '+remoteStamp(r.syncedAt)}</small></div>${btn(r.auto?'remoteAutoOff':'remoteAutoOn',r.auto?'关闭自动拉取':'开启自动拉取','','small')}</div>
  ${state.error?'<p class="remote-warning">'+esc(state.error)+' 已保留本地版本。下次检查会重试。</p>':''}
  ${v&&!state.error?`${v.info.author?'<small>'+esc([v.info.version,v.info.author,remoteStamp(v.info.time),v.info.oid?.slice(0,9),v.info.title].filter(Boolean).join(' · '))+'</small>':''}${remoteDiff(v)}`:''}
- <p class="hint">更新只进入远端分支。要用新版设计，可从该版本新建工作副本。主线、当前目录及未保存的修改均不受影响。</p>
+ <p class="hint">更新只进入只读分支。收取后可断网对比，或在独立副本中合并。主线、当前目录及未保存的修改均不受影响。</p>
  <div class="row wrap between">${btn('remoteDetach','解除绑定','','link danger small')}${btn('remoteWork','从 '+c.id+' 创建工作副本','tree','link small')}</div>`;
  modal('远端仓库',remoteFrame(body),btn('cancel',apply?'稍后':'关闭')+btn('remoteRefresh','拉取对比','refresh',apply?'':'primary')+(apply?btn('remotePull','拉取更新','copy','primary'):''));
  if(v&&!state.error)remoteRows(v);
@@ -374,13 +391,16 @@ function remotePanel(p){
   if(!remoteRunning.manual&&!remoteRunning.applying)$('dialog').querySelector('.actions').insertAdjacentHTML('beforeend',btn('remoteAbort','取消本次操作','close'))
  }
 }
-function remoteNewBranch(p,from){
- let name='NAS 远端',n=1;
- while(p.branches.some(b=>b.name===name))name='NAS 远端 '+(++n);
+function remoteNewBranch(p,from,label='NAS 远端'){
+ const stem=label.slice(0,30);
+ let name=stem,n=1;
+ while(p.branches.some(b=>b.name.toLowerCase()===name.toLowerCase()))name=stem+' '+(++n);
  const base=from.b==='main'?from.id:(from.base||p.branches.find(b=>b.id===from.b)?.base||'R01');
  const b={id:uid(),name,head:from.id,base,tracking:true};
  p.branches.push(b);return b
 }
+const remoteIdentity=v=>v.info.sharedOid?{originOid:v.info.sharedOid,originRecord:v.info.record}:{};
+const confirmedSource=v=>v.source.kind==='share'?{...v.source,anchor:v.info.record}:v.source;
 const remoteOrigin=v=>({version:v.info.version,author:v.info.author,time:v.info.time,title:v.info.title,oid:v.info.oid||'',record:v.info.record||'',branch:v.source.branch||v.source.gitBranch||'',repo:v.source.repo});
 function remoteOriginDetail(c){
  const o=c.remoteSource;
@@ -391,13 +411,45 @@ function remoteOriginDetail(c){
 function remoteMark(p,v){
  const state=remoteView(p);
  state.last=now();state.error='';state.alert='';
- state.result={...v,ticket:'',previous:v.key,changed:false,download:0,snapshot:{...v.snapshot,changes:[]}};
+ state.result={...v,fetch:null,ticket:'',previous:v.key,changed:false,download:0,snapshot:{...v.snapshot,changes:[]}};
  remoteBadge()
 }
 function remoteAppend(p,b,v){
  const c={...v.snapshot,id:nextId(false,p),b:b.id,base:b.base,user:env.user,time:now(),parents:[b.head],auto:false,
   title:'拉取远端 · '+v.info.version+' · '+v.snapshot.changes.length+' 个文件变更',remoteSource:remoteOrigin(v)};
  p.commits.push(c);b.head=c.id;codeChanges(p,c.changes);return c
+}
+// Resolve a validated topological plan into fresh local S labels. A fork
+// always gets its own ref. An existing ref only advances from its exact tip.
+function applyFetched(p,v,preferred=null){
+ const plan=v.fetch,nodes=new Map(p.commits.map(c=>[c.id,c]));
+ if(!plan)throw Error('请重新核对共享版本。');
+ if(plan.existing){
+  const node=nodes.get(plan.existing);
+  if(!node||node.key!==v.key)throw Error('已收取的版本有变化，请刷新。');
+  return {node,tracking:p.branches.find(b=>b.tracking&&b.head===node.id)}
+ }
+ let tracking,node;
+ const aliases=new Map();
+ for(const step of plan.steps){
+  const parents=step.parents.map(id=>aliases.get(id)||nodes.get(id));
+  if(!parents[0]||parents.some(c=>!c)||step.snapshot?.key!==step.key)throw Error('版本来源不完整，请重新对比。');
+  const from=parents[0],atTip=b=>b?.tracking&&b.head===from.id;
+  tracking=atTip(preferred)?preferred:p.branches.find(b=>atTip(b)&&b.id!==p.remote?.tracking&&b.peer===v.source.sourceId&&b.line===step.branch&&b.peerRoot===v.source.root);
+  if(!tracking)tracking=remoteNewBranch(p,from,step.author+' · '+step.branch);
+  Object.assign(tracking,{peer:v.source.sourceId,line:step.branch,peerRoot:v.source.root});
+  const origin=remoteOrigin({...v,info:step,source:{...v.source,branch:step.branch}});
+  node={...step.snapshot,id:nextId(false,p),b:tracking.id,base:tracking.base,user:env.user,time:now(),parents:parents.map(c=>c.id),auto:false,
+   title:('收取 '+step.version+' · '+step.title).slice(0,240),originOid:step.oid,originRecord:step.record,remoteSource:origin};
+  p.commits.push(node);tracking.head=node.id;aliases.set(step.oid,node);codeChanges(p,node.changes)
+ }
+ if(node?.originOid!==v.info.sharedOid||node.key!==v.key)throw Error('收取目标已变化，请重新确认。');
+ return {node,tracking}
+}
+function attachShared(p,v,current){
+ const result=applyFetched(p,v,current);
+ if(result.tracking)return result.tracking;
+ return current?.head===result.node.id?current:remoteNewBranch(p,result.node)
 }
 function remoteSafe(p,r,previous){
  return remoteValid(p,r)&&remoteBase(p)?.key===previous&&!saving&&!busy&&!watching
@@ -413,17 +465,20 @@ async function remoteConfirm(){
   const data=payload.view,stamp=now();
   let project=p,tracking;
   if(!p){
-   const first={...data.snapshot,id:'R01',title:'远端初始版本 · '+data.info.version,user:env.user,time:stamp,b:'main',parents:[],remoteSource:remoteOrigin(data)};
-   project={id:uid(),collabId:stableCollabId(name),name,auto:true,remoteClone:true,demo:false,owner:env.user,codePattern:'',work:'a',codes:[],
+   const first={...data.snapshot,...remoteIdentity(data),id:'R01',title:'远端初始版本 · '+data.info.version,user:env.user,time:stamp,b:'main',parents:[],remoteSource:remoteOrigin(data)};
+   project={id:uid(),shareId:data.source.kind==='share'?data.source.sourceId:undefined,collabId:stableCollabId(name),name,auto:true,remoteClone:true,demo:false,owner:env.user,codePattern:'',work:'a',codes:[],
     branches:[{id:'main',name:'主线',head:'R01'},{id:'a',name:'个人设计',head:'R01',base:'R01',path:payload.path,token:payload.token}],
     commits:[first],reviews:[],releases:[]};
    codeChanges(project,first.changes);tracking=remoteNewBranch(project,first);
    db.projects.push(project);db.current=project.id
   }else{
-   tracking=remoteTrack(p)||remoteNewBranch(p,remoteBase(p));
-   if(data.changed)remoteAppend(p,tracking,data)
+   if(data.fetch)tracking=attachShared(p,data,d.r&&remoteSame(d.r.source,data.source)?remoteTrack(p):null);
+   else{
+    tracking=d.r&&remoteSame(d.r.source,data.source)?remoteTrack(p):remoteNewBranch(p,remoteBase(p));
+    if(data.changed)remoteAppend(p,tracking,data)
+   }
   }
-  project.remote={tracking:tracking.id,source:data.source,auto,syncedAt:stamp};
+  project.remote={tracking:tracking.id,source:confirmedSource(data),auto,syncedAt:stamp};
   await persist({localOnly:true});remoteMark(project,data);
   return {project,path:payload.path}
  });
@@ -445,7 +500,11 @@ async function remoteReceive(p,manual){
    }
    if(payload.view.key!==v.key||!remoteTrack(p))throw Error('远端版本已变化，请重新对比。');
    job.applying=true;
-   const created=remoteAppend(p,remoteTrack(p),payload.view);
+   let created;
+   if(payload.view.fetch){
+    const b=attachShared(p,payload.view,remoteTrack(p));
+    r.tracking=b.id;r.source=confirmedSource(payload.view);created=remoteBase(p)
+   }else created=remoteAppend(p,remoteTrack(p),payload.view);
    r.syncedAt=now();await persist({localOnly:true});remoteMark(p,payload.view);
    return created
   });
@@ -470,7 +529,7 @@ async function remoteCheck(p,manual=false){
  let result;
  try{
   result=await remoteJob(p,'检查远端版本',manual,async job=>{
-   const data=await rpc('remoteCheck',{request:job.request,source:JSON.stringify(r.source),previous:prev,poll:manual?'no':'yes'});
+   const data=await rpc('remoteCheck',{request:job.request,source:JSON.stringify(r.source),project:p.id,previous:prev,poll:manual?'no':'yes'});
    if(remoteLive(job))return data
   })
  }catch(e){
@@ -481,7 +540,7 @@ async function remoteCheck(p,manual=false){
   return
  }
  if(!result||!remoteValid(p,r)||remoteBase(p).key!==prev)return;
- result.older=result.changed&&Date.parse(result.info?.time)<Date.parse(remoteBase(p)?.remoteSource?.time);
+ result.older=r.source.kind!=='share'&&result.changed&&Date.parse(result.info?.time)<Date.parse(remoteBase(p)?.remoteSource?.time);
  state.result=result;state.last=now();state.error='';remoteBadge();
  if(remotePanelVisible(p))remotePanel(p);
  if(manual)return;
@@ -489,9 +548,9 @@ async function remoteCheck(p,manual=false){
   await remoteReceive(p,false);return
  }
  if(!result.changed&&!result.notice){state.alert='';return}
- const marker=result.key+(result.ready?'/ready':'/waiting');
+ const marker=result.paused?result.notice:result.key+(result.ready?'/ready':'/waiting');
  if(state.alert!==marker){
-  state.alert=marker;remoteAlert(p,result.older?'远端版本可能已回退，请核对后手动拉取。':result.ready?result.snapshot.changes.length+' 个 CAD 文件有更新，请打开远端仓库对比。':'GitHub 与 NAS 尚未同步，已暂停拉取。')
+  state.alert=marker;remoteAlert(p,result.paused?result.notice:result.older?'远端版本可能已回退，请核对后手动拉取。':result.ready?result.snapshot.changes.length+' 个 CAD 文件有更新，请打开远端仓库对比。':'GitHub 与 NAS 尚未同步，已暂停拉取。')
  }
 }
 async function remoteTick(only=null){
@@ -509,8 +568,10 @@ async function remoteAction(a,id){
  const p=proj(),r=p?.remote;
  switch(a){
  case 'remoteConnect':return remoteSetup();
+ case 'remoteCompareWork':return openMeeting(id,work().head);
  case 'remoteOpen':return p&&!p.demo?remotePanel(p):remoteSetup();
  case 'remoteEdit':return remoteSetup(p);
+ case 'remoteRoutes':await remoteSetup(p);return remoteBrowse();
  case 'remoteKind':{
   const d=remoteFields();d.kind=id;remoteWizard(d);return
  }

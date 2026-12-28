@@ -15,9 +15,11 @@ namespace PartTree {
         public class Commit {
             public string id {get;set;} public string key {get;set;} public string title {get;set;}
             public string b {get;set;} public string user {get;set;} public string time {get;set;}
+            // Stable NAS identity of a verified imported snapshot. Local Git IDs remain independent.
+            public string originOid {get;set;} public string originRecord {get;set;}
             public string[] parents {get;set;} public bool auto {get;set;} public string @base {get;set;}
         }
-        public class Branch { public bool tracking {get;set;} public string id {get;set;} public string head {get;set;} public string name {get;set;} }
+        public class Branch { public string token {get;set;} public bool tracking {get;set;} public string id {get;set;} public string head {get;set;} public string name {get;set;} }
         public class Code { public string p {get;set;} public string id {get;set;} public string code {get;set;} }
         public class Release {
             public string name {get;set;} public string @ref {get;set;} public string time {get;set;}
@@ -35,7 +37,7 @@ namespace PartTree {
             public string previous {get;set;} public string owner {get;set;} public string actor {get;set;} public string time {get;set;}
         }
         public class Project {
-            public string work {get;set;}
+            public string work {get;set;} public string shareId {get;set;}
             public string name {get;set;}
             public string id {get;set;} public bool demo {get;set;}
             public string owner {get;set;} public Handoff[] ownerHistory {get;set;}
@@ -95,6 +97,7 @@ namespace PartTree {
             return dir;
         }
         public string GitHubUser { get; set; }
+        internal Func<Project,Commit,bool> VerifiedImport {get;set;}
 
         // Only github-links.json stores the destination. Configuring a named
         // remote would cause Git to add refs/remotes/* on successful pushes.
@@ -215,6 +218,21 @@ namespace PartTree {
                 throw new IOException("既有分支的只读状态不能改写。");
             if(p.commits.Any(c=>c.auto&&tracked.Contains(c.b)))
                 throw new IOException("远端跟踪分支不允许自动记录工作目录。");
+            if(p.shareId!=null) {
+                Safe(p.shareId);
+                if(old==null&&(p.commits.Length!=1||p.commits[0].originOid==null||p.commits[0].b!="main"))
+                    throw new IOException("请从校验过的初始共享快照建立本机副本。");
+            }
+            if(old!=null&&old.shareId!=p.shareId)throw new IOException("共享项目标识不能改写。");
+            foreach(var c in p.commits.Skip(old==null?0:old.commits.Length)) {
+                if(c.originOid==null&&c.originRecord==null)continue;
+                GitRunner.Oid(c.originOid);
+                if(VerifiedImport!=null&&(!VerifiedImport(p,c)||c.user!=GitHubUser))
+                    throw new IOException("接收版本与已校验的共享清单或父版本不一致，请重新收取。");
+                if(!Regex.IsMatch(c.originRecord??"",@"\A[0-9a-f]{64}\z")||c.auto||
+                    !(tracked.Contains(c.b)||(c.b=="main"&&old==null&&c.parents.Length==0)))
+                    throw new IOException("共享来源只能标记在取回的只读版本或初始快照上。");
+            }
             if(String.IsNullOrEmpty(GitHubUser)||old==null)return;
             CheckCodes(old,p);
             var owner=LocalOwner(old.owner);
@@ -234,7 +252,7 @@ namespace PartTree {
             var additions=p.commits.Skip(old.commits.Length).ToArray();
             foreach(var c in additions) {
                 if(c.user!=GitHubUser)throw new IOException("提交人必须是实际登录账号。");
-                if(c.b=="main"&&!allowed)throw new IOException(denied);
+                if(c.b=="main"&&!allowed)throw new IOException(denied+" 当前提交需要主线权限。");
             }
             var reviews=p.reviews??new Review[0];
             var prior=old.reviews??new Review[0];
@@ -247,8 +265,9 @@ namespace PartTree {
                     continue;
                 }
                 var prev=prior[i];
-                if(Pack(prev)==Pack(r))continue;
-                if(!allowed||r.decidedBy!=GitHubUser||String.IsNullOrWhiteSpace(r.decidedAt))throw new IOException(denied);
+                if(prev.id==r.id&&prev.@ref==r.@ref&&prev.@base==r.@base&&prev.status==r.status&&prev.reason==r.reason&&
+                   prev.decidedBy==r.decidedBy&&prev.decidedAt==r.decidedAt&&prev.result==r.result&&prev.taskId==r.taskId)continue;
+                if(!allowed||r.decidedBy!=GitHubUser||String.IsNullOrWhiteSpace(r.decidedAt))throw new IOException(denied+" 请检查审核记录是否已更改。");
                 if(prev.id!=r.id||prev.@ref!=r.@ref||prev.@base!=r.@base||prev.status!="待审核")
                     throw new IOException("已处理的审核记录不能改写。");
                 if(r.status=="已驳回"){
@@ -265,7 +284,7 @@ namespace PartTree {
                 if(!reviews.Any(r=>r.result==c.id&&r.status=="已合入"&&r.decidedBy==GitHubUser))
                     throw new IOException("合入必须附有负责人的审核记录。");
             foreach(var r in p.releases.Skip(old.releases.Length)) {
-                if(!allowed||r.publishedBy!=GitHubUser)throw new IOException(denied);
+                if(!allowed||r.publishedBy!=GitHubUser)throw new IOException(denied+" 当前操作需要发布权限。");
                 var skip=r.skipped??new string[0];
                 var files=store.Files(p.commits.Single(c=>c.id==r.@ref).key);
                 foreach(var key in new[]{"model","references","drawing","bom","owner"}){
@@ -440,13 +459,19 @@ namespace PartTree {
             return x==null?y==null:y!=null&&x.h==y.h&&x.p==y.p;
         }
         public Comparison Compare(string project,string version) {
+            return ComparePair(project,null,version);
+        }
+        public Comparison ComparePair(string project,string leftVersion,string version) {
             var state=Parse(store.Load());
             var p=Real(state)[Safe(project)];
             var ids=state.git[project];
             var dir=DirectoryOf(project);
             if (!Equal(Refs(dir),References(p,ids))) throw Drift();
-            var main=p.branches.Single(x=>x.id=="main").head;
-            var baseId=GitRunner.Oid(git.Run(dir,"merge-base "+GitRunner.Oid(ids[main])+" "+GitRunner.Oid(ids[version])));
+            var main=leftVersion??p.branches.Single(x=>x.id=="main").head;
+            if(state.IsRemoved(project)||!ids.ContainsKey(main)||!ids.ContainsKey(version))throw Drift();
+            var bases=Lines(git.Run(dir,"merge-base --all "+GitRunner.Oid(ids[main])+" "+GitRunner.Oid(ids[version])));
+            if(bases.Length!=1)throw new IOException("两条路线有多个共同基准，无法可靠判断单方改动。请先取出副本人工核对。");
+            var baseId=GitRunner.Oid(bases[0]);
             var ancestor=p.commits.Single(c=>ids[c.id]==baseId).id;
             var cache=new Dictionary<string,Dictionary<string,Store.Entry>>();
             foreach (var id in new[]{ancestor,main,version}.Distinct()) {

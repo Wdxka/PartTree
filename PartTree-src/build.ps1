@@ -75,7 +75,7 @@ try {
   foreach ($name in 'LICENSE.txt','NOTICE.txt') { $opts += "/resource:$sdk\$name,$name" }
   $opts += '/define:SW_PREVIEW', 'mods\sw-preview\PreviewService.cs', 'mods\sw-preview\PreviewWorker.cs'
   foreach ($name in 'manifest.json','index.html','bridge.js') { $opts += "/resource:mods\sw-preview\$name,sw-preview.$name" }
-  & $csc @opts Bootstrap.cs Desktop.cs ExplorerPicker.cs LocationPreview.cs ProjectTrash.cs TrashTransaction.cs Store.cs CadMonitor.cs GitRunner.cs GitVault.cs LegacyImport.cs NasSettings.cs GitHubLink.cs GitHubSession.cs ModuleStore.cs FeedbackStore.cs NasStore.cs RemoteSources.cs RemoteDesktop.cs RemoteFixture.cs GitHubManifest.cs NasCollab.cs NasProbe.cs NasOutbox.cs DeliveryPack.cs Resolution.cs SolidWorks2024.cs SwWorker.cs SwFiles.cs SwProtection.cs SwFixture.cs
+  & $csc @opts Bootstrap.cs Desktop.cs ExplorerPicker.cs LocationPreview.cs ProjectTrash.cs TrashTransaction.cs Store.cs CadMonitor.cs GitRunner.cs GitVault.cs LegacyImport.cs NasSettings.cs GitHubLink.cs GitHubSession.cs ModuleStore.cs FeedbackStore.cs NasStore.cs SharedGraph.cs SharedFetch.cs RemoteSources.cs RemoteDesktop.cs RemoteFixture.cs GitHubManifest.cs NasCollab.cs NasProbe.cs NasOutbox.cs DeliveryPack.cs Resolution.cs SolidWorks2024.cs SwWorker.cs SwFiles.cs SwProtection.cs SwFixture.cs
   if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
   $binary = Get-Item -LiteralPath $target
   if ($binary.VersionInfo.FileVersion -ne $identity.version) { throw 'Assembly and manifest version mismatch' }

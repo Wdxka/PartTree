@@ -111,6 +111,33 @@ namespace PartTree {
                 File.ReadAllText(Path.Combine(f.Target, "现有.SLDPRT")) == "keep", "Restore modified existing files");
         }
 
+        static void AtomicContention(Fixture f) {
+            var file=Path.Combine(f.Home,"queue.ptf");
+            Store.Atomic(file,"first");
+            Store.Atomic(file,"second");
+            // Hold the old backup, then the primary file, exactly as a
+            // short-lived Windows reader that does not share delete access.
+            foreach(var target in new[]{file+".bak",file}) {
+                var before=File.ReadAllText(file);
+                using(var reader=File.OpenRead(target)) {
+                    var release=new System.Threading.Thread(()=>{System.Threading.Thread.Sleep(70);reader.Dispose();});
+                    release.Start();
+                    try { Store.Atomic(file,before+"-next"); }
+                    finally { release.Join(); }
+                }
+                Check(File.ReadAllText(file)==before+"-next"&&File.ReadAllText(file+".bak")==before,
+                    "Transient contention lost the primary or previous data");
+            }
+            using(var reader=File.OpenRead(file)) {
+                bool stopped=false;
+                try { Store.Atomic(file,"blocked"); }
+                catch(IOException) { stopped=true; }
+                catch(UnauthorizedAccessException) { stopped=true; }
+                Check(stopped&&File.ReadAllText(file)=="second-next-next","Persistent contention overwrote existing data");
+            }
+            Check(!Directory.EnumerateFiles(f.Home,"*.tmp").Any(),"Temporary metadata left behind");
+        }
+
         static void NestedRestore(Fixture f) {
             f.Write("part.sldprt", "original");
             string key = f.Store.Snapshot(f.Token);
@@ -213,7 +240,7 @@ namespace PartTree {
 
         public static int Main(string[] args) {
             string root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data-" + Guid.NewGuid().ToString("N"));
-            var cases = new Action<Fixture>[] { ChangesAndDeduplication, RestoreAndPersistence, NestedRestore, Integrity, EmptyAndLocked, MidSaveProtection, WatchAndSharedRead };
+            var cases = new Action<Fixture>[] { ChangesAndDeduplication, RestoreAndPersistence, AtomicContention, NestedRestore, Integrity, EmptyAndLocked, MidSaveProtection, WatchAndSharedRead };
             Console.WriteLine("Test data: " + root);
             int failures = 0;
             foreach (var test in cases) {

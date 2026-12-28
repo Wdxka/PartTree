@@ -8,7 +8,7 @@ using System.Threading;
 namespace PartTree {
     // Collaboration metadata is separate from CAD objects and Git refs. Each
     // project has one small optimistic-concurrency snapshot on the NAS. A
-    // directory lock serializes writers, while revision prevents stale clients
+    // file lock serializes writers, while revision prevents stale clients
     // from silently replacing another engineer's task or review state.
     internal sealed class NasCollab {
         public sealed class Snapshot {
@@ -37,16 +37,23 @@ namespace PartTree {
         static void CheckId(string id) { if(String.IsNullOrEmpty(id)||!Id.IsMatch(id))throw new InvalidDataException("协作项目编号无效。"); }
         static void CheckDirectory(string path) {
             var info=new DirectoryInfo(path);
+            if(!info.Exists)throw new DirectoryNotFoundException("共享目录当前不可用，已保留本机记录。");
             if((info.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("协作目录不能是链接目录。");
         }
         static void Ensure(string path) { Directory.CreateDirectory(path);CheckDirectory(path); }
-        string ProjectDir(string project) {
+        string ProjectDir(string project,bool write=true) {
             CheckId(project);
             if(nas==null||String.IsNullOrWhiteSpace(nas.Root))throw new IOException("请先设置 NAS 地址，才能同步任务和审核。");
-            var root=Path.Combine(nas.Root,"PartTree-v1","collaboration",project);
-            Ensure(Path.Combine(nas.Root,"PartTree-v1"));
-            Ensure(Path.Combine(nas.Root,"PartTree-v1","collaboration"));
-            Ensure(root);
+            // Polling must not create folders, especially if a mapped drive
+            // or removable share has disappeared since the previous read.
+            var root=nas.Root;
+            CheckDirectory(root);
+            foreach(var part in new[]{"PartTree-v1","collaboration",project}) {
+                root=Path.Combine(root,part);
+                if(write)Ensure(root);
+                else if(Directory.Exists(root))CheckDirectory(root);
+                else return null;
+            }
             return root;
         }
         static string ReadFile(string path) {
@@ -69,7 +76,8 @@ namespace PartTree {
         string PendingPath(string project) { CheckId(project);Ensure(pendingDir);return Path.Combine(pendingDir,project+".json"); }
         public Snapshot Read(string project) {
             try {
-                var root=ProjectDir(project);
+                var root=ProjectDir(project,false);
+                if(root==null)return new Snapshot{projectId=project};
                 var state=ReadCore(project,root);
                 if(state.revision>0)Store.Atomic(CachePath(project),Store.Json().Serialize(state));
                 return state;
@@ -85,25 +93,24 @@ namespace PartTree {
             var dir=Path.GetDirectoryName(path);Ensure(dir);
             Store.Atomic(path,data);
         }
-        static bool TryLock(string path,out string error) {
-            error=null;
+        // CreateDirectory succeeds for a directory owned by a competing
+        // client too. CreateNew + an exclusive handle lets the file server
+        // arbitrate writers and release the claim when this handle closes.
+        static FileStream Claim(string path) {
             for(int i=0;i<50;i++) {
-                try { Directory.CreateDirectory(path);CheckDirectory(path);return true; }
-                catch(IOException) {
-                    try {
-                        var info=new DirectoryInfo(path);
-                        if(info.Exists&&(DateTime.UtcNow-info.LastWriteTimeUtc)>TimeSpan.FromMinutes(3))Directory.Delete(path,true);
-                    } catch { }
-                    Thread.Sleep(100);
+                try { return new FileStream(path,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,1,FileOptions.DeleteOnClose); }
+                catch(IOException ex) {
+                    int code=ex.HResult&0xffff;
+                    if(code!=80&&code!=183&&code!=32)throw;
+                } catch(UnauthorizedAccessException) {
+                    if(!File.Exists(path)&&!Directory.Exists(path))throw;
                 }
+                Thread.Sleep(60);
             }
-            error="其他成员正在更新协作状态，请稍后刷新。";return false;
+            throw new IOException("其他成员正在更新协作状态，请稍后刷新。");
         }
-        static void Unlock(string path) { try { if(Directory.Exists(path))Directory.Delete(path,true); } catch { } }
         Snapshot Write(string project,string name,string owner,string user,string head,string tasks,string reviews,long baseRevision,string root) {
-            var lockDir=Path.Combine(root,".lock");string error;
-            if(!TryLock(lockDir,out error))throw new IOException(error);
-            try {
+            using(Claim(Path.Combine(root,".lock"))) {
                 var old=ReadCore(project,root);
                 if(old.revision!=baseRevision)throw new IOException("NAS 协作状态已被其他成员更新，请先刷新后再提交。当前修订号 "+old.revision+"。");
                 if(String.IsNullOrWhiteSpace(user)||user.Length>80)throw new IOException("协作操作人无效。");
@@ -112,7 +119,7 @@ namespace PartTree {
                 WriteAtomic(Path.Combine(root,"state.json"),Store.Json().Serialize(next));
                 WriteAtomic(CachePath(project),Store.Json().Serialize(next));
                 return next;
-            } finally { Unlock(lockDir); }
+            }
         }
         public Snapshot Save(string project,string name,string owner,string user,string head,string tasks,string reviews,long baseRevision) {
             CheckId(project);

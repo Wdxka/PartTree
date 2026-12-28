@@ -26,7 +26,7 @@ try {
     if (!$frame.Success) { throw 'Missing preview frame' }
     $frame.Groups[1].Value | & node --check
     if ($LASTEXITCODE) { throw 'Syntax check failed in the preview iframe' }
-    $suites = @('StoreChecks','GitChecks','TrashChecks','NasChecks','NasListChecks','NasRaceChecks','RemoteChecks','GitHubPushChecks','EngineeringChecks','SwChecks','PreviewChecks')
+    $suites = @('StoreChecks','GitChecks','TrashChecks','NasChecks','NasListChecks','NasRaceChecks','RemoteChecks','SyncChecks','GitHubPushChecks','EngineeringChecks','SwChecks','PreviewChecks')
     if (!$Headless) { $suites += 'ExplorerChecks' }
     foreach ($name in $suites) {
         $exe = Join-Path $out.FullName "$name.exe"
@@ -36,14 +36,14 @@ try {
             $options += '/main:PartTree.Program'
         } else {
             $options += '/r:System.Windows.Forms.dll','/r:System.Drawing.dll',"/main:PartTree.$name"
-            $files += 'Bootstrap.cs','NasStore.cs','NasProbe.cs','NasSettings.cs','LegacyImport.cs','NasOutbox.cs','Resolution.cs'
+            $files += 'Bootstrap.cs','NasStore.cs','SharedGraph.cs','NasProbe.cs','NasSettings.cs','LegacyImport.cs','NasOutbox.cs','Resolution.cs'
         }
         if ($name -eq 'TrashChecks') {
             $files += 'ProjectTrash.cs','TrashTransaction.cs'
             $options += '/define:TRASH_TEST'
         }
         if ($name -eq 'ExplorerChecks') { $files += 'ExplorerPicker.cs' }
-        if ($name -eq 'RemoteChecks') { $files += 'GitHubManifest.cs','RemoteSources.cs','LocationPreview.cs','ExplorerPicker.cs' }
+        if ($name -in 'RemoteChecks','SyncChecks') { $files += 'GitHubManifest.cs','SharedFetch.cs','RemoteSources.cs','LocationPreview.cs','ExplorerPicker.cs' }
         if ($name -eq 'PreviewChecks') {
             $files = @($files | Where-Object { $_ -ne 'PreviewChecks.cs' })
             $files += 'ModuleStore.cs','mods\sw-preview\PreviewService.cs','mods\sw-preview\PreviewWorker.cs','mods\sw-preview\PreviewChecks.cs'

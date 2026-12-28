@@ -336,3 +336,31 @@ dialog:has(#usageMap) .body{padding:0;overflow:hidden}
 #flowScroll{overflow:auto;background:#f0f5fb;padding:8px;max-height:calc(94vh - 138px)}
 #flowImage{width:100%;display:block}
 #flowScroll.zoomed #flowImage{width:145%;min-width:1240px}
+
+/* Shared revisions stay legible in a narrow workspace and custom palettes. */
+.nas-actions{gap:5px;min-width:105px}
+.nas-actions .link{padding:5px 7px}
+.fetch-trail{background:var(--sub);border:1px solid var(--line);border-radius:8px;max-height:18vh;overflow:auto;overscroll-behavior:contain}
+.fetch-trail>.row{padding:10px 14px;gap:12px}
+.fetch-trail>.row+.row{border-top:1px solid var(--line)}
+.fetch-trail .mono{color:var(--blue);font-weight:600}
+.fetch-trail small{max-width:45%;overflow-wrap:anywhere}
+#remoteRoute{overflow-wrap:anywhere;line-height:1.7}
+#remoteRoute .remote-warning,.remote-warning button{margin-top:8px}
+#resolutionRows .grow{overflow-wrap:anywhere}
+#resolutionRows .pick-side:has(option[value=""]:checked){border-color:var(--amber)}
+#resolutionRows .pick-row[hidden]{display:none}
+@media(max-width:1060px){.nas-actions{min-width:96px}#nasRows .table td,#nasRows .table th{padding:9px 11px}}
+.sync-relation{display:grid;gap:8px;background:var(--sub);border:1px solid var(--line);border-radius:8px;padding:11px 12px 7px;margin:13px 0}
+.sync-relation .row{font-size:.93em;gap:6px 12px}
+.sync-relation button{padding:3px 0}
+.sync-relation .row b{color:var(--blue);font-variant-numeric:tabular-nums}
+#resolutionRows .pick-row{padding-block:9px}
+dialog:has(#resolutionRows) .body{gap:11px}
+dialog:has(.fetch-trail) .remote-panel,dialog:has(.fetch-trail) .remote-diff{gap:10px}
+.route-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(251px,100%),1fr));gap:8px;max-height:25vh;overflow:auto;margin-top:9px}
+.route-options>button{min-width:0;justify-content:start;text-align:left;white-space:normal;overflow-wrap:anywhere;gap:9px;padding:10px 12px;font-size:.94em}
+.route-options small{display:block;margin-top:3px}
+.route-options .mono{color:var(--muted);font-size:.93em}
+.route-options>button[aria-pressed=true]{color:var(--blue);border-color:var(--blue);background:var(--pale)}
+.route-options>button:focus-visible{outline-offset:-3px}

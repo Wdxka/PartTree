@@ -222,23 +222,39 @@ async function deliveryAction(a,id){
 // Resolve at file granularity. A feature-level combination is left to the CAD editor.
 let resolutionDraft=null;
 const resolutionLabels={main:'保留主线',source:'采用送审',manual:'在 SolidWorks 中手工处理'};
+const workLabels={main:'保留本机',source:'采用对方',manual:'在 SolidWorks 中手工处理'};
+const resolutionCurrent=plan=>plan&&plan.project===proj().id&&(plan.work?plan.work===work().id&&work().head===plan.main:plan.main===branch('main').head);
+async function mergeWork(version){
+ const p=proj(),b=work(),main=b.head,source=byId(version);
+ if(!source||!branch(source.b)?.tracking||p.demo)throw Error('请选择已收取的只读版本。');
+ if(b.resolution&&!b.resolution.completed)throw Error('请先完成当前整理分支，或切换到其他工作分支。');
+ const d=await wait('核对工作目录和两个版本的共同来源…',()=>rpc('workComparison',{project:p.id,main,version,token:b.token}));
+ resolutionDraft={...d,project:p.id,work:b.id};
+ openResolution()
+}
 function openResolution(){
  const plan=resolutionDraft;
- if(!plan||plan.project!==proj().id||plan.main!==branch('main').head)throw Error('主线有变化，请重新审核。');
+ if(!resolutionCurrent(plan))throw Error('分支有变化，请重新对比。');
+ const pair=!!plan.work,left=pair?'本机':'主线',right=pair?'对方':'送审',labels=pair?workLabels:resolutionLabels;
+ const kind=x=>!pair?x.kind:x.kind==='仅主线'?'仅本机'+(!x.mainHash?'移除':!x.originalHash?'新增':'修改'):x.kind.replace('送审','对方');
+ const proposed=(pair?'合并 ':'整理 ')+plan.version+' 到 '+plan.main;
+ let name=proposed,n=1;
+ while(proj().branches.some(b=>b.name===name))name=proposed+' '+(++n);
  const options=(item,i)=>{
   const initial=item.kind==='双方改动'?'':item.kind==='仅主线'?'main':'source';
   return `<select class="pick-side" id="side-${i}" aria-label="${esc(item.path)} 处理方式">
-   <option value="">请明确选择</option>${Object.entries(resolutionLabels).map(([v,t])=>`<option value="${v}" ${initial===v?'selected':''}>${esc(t)}${(v==='main'&&!item.mainHash)||(v==='source'&&!item.reviewHash)?'（移除文件）':''}</option>`).join('')}</select>`
+   <option value="">请明确选择</option>${Object.entries(labels).map(([v,t])=>`<option value="${v}" ${initial===v?'selected':''}>${esc(t)}${(v==='main'&&!item.mainHash)||(v==='source'&&!item.reviewHash)?'（移除文件）':''}</option>`).join('')}</select>`
  };
  const rows=plan.rows.map((x,i)=>`<div class="pick-row" data-both="${x.kind==='双方改动'}">
   <div class="grow"><b>${esc(x.path)}</b>
-  <small>${esc(x.kind)} · 主线 ${esc(x.mainHash?.slice(0,8)||'无文件')} · 送审 ${esc(x.reviewHash?.slice(0,8)||'无文件')}</small></div>${options(x,i)}</div>`).join('');
- modal('人工整理冲突',`<div class="row wrap">${tag('共同版本 '+plan.ancestor,'gray') }${tag('主线 '+plan.main)}${tag('送审 '+plan.version,'amber')}</div>
-  ${field('新工作分支名称',`<input id="resolutionName" type="text" maxlength="36" value="整理 ${esc(plan.version)} 到 ${esc(plan.main)}">`)}
+  <small>${esc(kind(x))} · ${left} ${esc(x.mainHash?.slice(0,8)||'无文件')} · ${right} ${esc(x.reviewHash?.slice(0,8)||'无文件')}</small></div>${options(x,i)}</div>`).join('');
+ modal(pair?'合并到新工作副本':'人工整理冲突',`<div class="row wrap">${tag('共同版本 '+plan.ancestor,'gray') }${tag(left+' '+plan.main)}${tag(right+' '+plan.version,'amber')}</div>
+  ${pair?`<p class="hint">${esc(work().name)}　＋　${esc(branch(byId(plan.version).b).name)}　·　双方改动 ${plan.conflicts} 项</p>`:''}
+  ${field('新工作分支名称',`<input id="resolutionName" type="text" maxlength="36" value="${esc(name)}">`)}
   <div class="row between wrap"><b id="pickCount"></b><label class="row"><input type="checkbox" id="pickBoth">仅看双方改动</label></div>
-  <div id="resolutionRows">${rows}</div>
-  <p class="hint">单方变更默认沿用改动侧。手工处理会以主线文件起步，主线已删除时使用送审文件，另取出完整送审目录供对照。在 SolidWorks 中逐件处理，核对引用后重新送审。</p>
-  <p class="note">在所选位置生成独立副本，原工作目录、历史版本与主线都保留。原申请仍需负责人处理。</p>`,btn('cancel','暂不处理')+btn('resolveCreate','选择位置并创建分支','tree','primary'));
+  <div id="resolutionRows">${rows||'<div class="note">两边的文件内容相同，可以记录一次合并来保留两条历史。</div>'}</div>
+  <p class="hint">单方变更默认沿用改动侧。手工处理会以${left}文件起步，${left}已删除时使用${right}文件，另取出完整${right}目录供对照。请在 SolidWorks 中逐件核对引用。</p>
+  <p class="note">在所选位置生成独立副本，原工作目录、历史版本与主线都保留。${pair?'提交后记录两个父版本，合入主线仍需负责人审核。':'原申请仍需负责人处理。'}</p>`,btn('cancel','暂不处理')+btn('resolveCreate','选择位置并创建分支','tree','primary'));
  const recount=()=>{
   const picks=[...$('resolutionRows').querySelectorAll('select')],left=picks.filter(x=>!x.value).length;
   $('pickCount').textContent=`共 ${picks.length} 项 · ${left} 项待选择 · ${picks.filter(x=>x.value==='manual').length} 项手工处理`;
@@ -248,7 +264,7 @@ function openResolution(){
 }
 async function makeResolution(){
  const plan=resolutionDraft,p=proj(),name=required('resolutionName');
- if(!plan||plan.project!==p.id||plan.main!==branch('main').head)throw Error('版本信息已更新，请重新对比。');
+ if(!resolutionCurrent(plan))throw Error('版本信息已更新，请重新对比。');
  if(p.branches.some(b=>b.name.toLowerCase()===name.toLowerCase()))throw Error('分支名称已存在。');
  const choices=Object.create(null);
  plan.rows.forEach((x,i)=>{
@@ -257,12 +273,12 @@ async function makeResolution(){
   choices[x.path]=picker.value
  });
  const {project,main,version,ancestor,review}=plan;
- const copy=await wait('正在核对 Git 快照并生成独立工作副本…',()=>rpc('resolveFiles',{project,main,version,ancestor,review,choices:JSON.stringify(choices)}));
+ const copy=await wait('正在核对 Git 快照并生成独立工作副本…',()=>rpc(plan.work?'resolveWork':'resolveFiles',{project,main,version,ancestor,review,token:plan.work?work().token:'',choices:JSON.stringify(choices)}));
  if(!copy)return;
- const id=uid(),resolution={main,version,ancestor,review,choices,reference:copy.reference};
- p.branches.push({id,name,token:copy.token,path:copy.path,head:main,base:main,resolution});
+ const id=uid(),base=plan.work?work().base:main,resolution={main,version,ancestor,review,work:plan.work,choices,reference:copy.reference};
+ p.branches.push({id,name,token:copy.token,path:copy.path,head:main,base,resolution});
  p.work=id;
- try{await persist()}catch(e){throw Error('分支未保存。副本已保留在 '+copy.path+'。'+e.message)}
+ try{await persist({localOnly:!!plan.work})}catch(e){throw Error('分支未保存。副本已保留在 '+copy.path+'。'+e.message)}
  resolutionDraft=null;closeModal();resetView();render();
  showResolution(work())
 }
@@ -270,7 +286,7 @@ function showResolution(b){
  const r=b.resolution,manual=Object.keys(r.choices).filter(k=>r.choices[k]==='manual');
  modal('整理工作副本',`<h3>${esc(b.name)} · ${esc(r.main)} + ${esc(r.version)}</h3>
  <div class="note"><b>工作目录</b><br>${esc(b.path)}</div>
- ${r.reference?'<div class="note"><b>送审对照目录</b><br>'+esc(r.reference)+'</div>':''}
+ ${r.reference?'<div class="note"><b>'+(r.work?'对方':'送审')+'对照目录</b><br>'+esc(r.reference)+'</div>':''}
  ${manual.length?'<div class="stack"><b>需在 SolidWorks 手动处理</b>'+manual.map(k=>'<span>'+esc(k)+'</span>').join('')+'</div>':''}
- <p class="hint">请在 SolidWorks 中确认实际引用位置。只在工作目录进行修改，核对完成后提交并重新申请合并。</p>`,btn('cancel','完成')+btn('folder','打开工作目录','file','primary',b.id))
+ <p class="hint">请在 SolidWorks 中确认实际引用位置。只在工作目录进行修改，核对完成后提交并申请合入主线。</p>`,btn('cancel','完成')+btn('folder','打开工作目录','file','primary',b.id))
 }

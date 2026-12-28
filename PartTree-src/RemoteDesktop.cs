@@ -28,6 +28,7 @@ namespace PartTree {
                 read=()=>remoteFixture.Get;
             }
             remotes=new RemoteSources(store,new GitHubManifest(read));
+            gitVault.VerifiedImport=remotes.VerifiedImport;
         }
         async void FinishRemote(Task<object> job,CancellationTokenSource stop) {
             try { await job; } catch(Exception) { /* A discarded read cannot apply a version. */ }
@@ -120,12 +121,18 @@ namespace PartTree {
                         return new {view,path,token=local.Register(path)};
                     });
                 }
+                var history=cmd=="remoteCheck"&&Str(msg,"history")=="yes";
+                if(history)CheckNasGeneration(msg);
+                var address=nas.Root;
                 var job=Task.Run<object>(()=>{
                     if(cmd=="remoteInspect")return LocationPreview.Read(local,Str(msg,"root"),stop.Token);
                     if(cmd=="remoteBrowse")return service.Browse(Str(msg,"root"));
                     if(cmd=="remoteBranches")return service.Branches(Str(msg,"repo"),stop.Token);
                     var source=Store.Json().Deserialize<RemoteSources.Source>(Str(msg,"source"));
-                    return service.Check(source,previous,Str(msg,"poll")=="yes",stop.Token);
+                    if(history&&(source.kind!="share"||!String.Equals(NasSettings.Normalize(source.root),address,StringComparison.OrdinalIgnoreCase)||
+                        String.IsNullOrEmpty(Str(msg,"picked"))||String.IsNullOrEmpty(Str(msg,"project"))))
+                        throw new IOException("请从当前 NAS 列表选择要收取的版本。");
+                    return service.Check(source,previous,Str(msg,"poll")=="yes",stop.Token,Str(msg,"project"),Str(msg,"picked"),history);
                 });
                 var limit=cmd=="remoteInspect"?10000:cmd=="remoteBrowse"?30000:120000;
                 if(!await InTime(job,stop.Token,heartbeat,limit)) {
@@ -136,6 +143,7 @@ namespace PartTree {
                     throw new IOException(cancelled?"已取消远端检查。":"远端读取超时，请检查网络、访问权限或缩小目录范围。");
                 }
                 var result=await job;
+                if(history)CheckNasGeneration(msg);
                 if(service!=remotes)throw new IOException("登录账号已切换，请重新对比。");
                 return result;
             } catch(OperationCanceledException) { throw new IOException("已取消远端操作，已保存的版本保持不变。"); }
