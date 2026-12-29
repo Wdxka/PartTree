@@ -975,8 +975,13 @@
   test(db.projects.some(x=>x.id===fixtureProject)&&db.projects.some(x=>x.id==='sample'),'清空隔离测试账号不会改变原账号项目');
   // Two isolated accounts, distinct Git object databases, one storage-only share.
   const switchUser=async login=>{
-   closeModal();await until(()=>!collabBusy&&!nasView.loading&&!remoteRunning&&!saving);
-   await action('signOut');await signIn(login);
+   closeModal();
+   // A watcher can start while the last remote request is completing.
+   // Wait for it as well, since the UI defers account changes during a scan.
+   await until(()=>!watching&&!busy&&!saving&&!collabBusy&&!nasView.loading&&!nasView.sending&&!remoteRunning);
+   await action('signOut');
+   if(!$('loginName'))throw Error('退出测试账号未进入登录页。'+$('toast').innerText);
+   await signIn(login);
    if(env.nas!==nasFixture.shared){
     await action('nasAddress');$('nasAddressInput').value=nasFixture.shared;await action('nasAddressSave')
    }
@@ -1105,7 +1110,13 @@
   test(cloneMain.branch.startsWith('副本主线')&&cloneMain.projectId===sharedId,'副本发布本机主线不会冒充来源项目主线');
   await remoteTick(proj());
   test(remotePending(proj())&&remoteView(proj()).result.info.record===approvedId,'新共享的副本主线不会替代真正的主线订阅');
+  // Exercise the overlap even when the timer would miss it on a fast disk.
+  await until(()=>!watching);
+  const lastInspection=scan(true);
+  test(watching,'退出测试账号前有后台目录检查正在运行');
   await switchUser('test-member');
+  await lastInspection;
+  test(!watching&&env.user==='test-member','检查结束后成功切换测试账号');
   test(!nasView.fetch&&!resolutionDraft&&!db.projects.some(x=>x.id===sharedId),'退出账号清除收取草稿和合并状态');
   // Working directory checks must be read-only even with a live watcher,
   // the upload dialog open, a failed NAS write or an account switch.
