@@ -103,16 +103,16 @@ async function switchPreviewRevision(s,version){
  try{
   await rpc('previewClear');
   if(s!==previewSession||s.serial!==serial)return;
-  const files=await rpc('files',s.ref);
+  const files=(await rpc('files',s.ref)).filter(f=>swPreviewable(f.p));
   if(s!==previewSession||s.serial!==serial)return;
   s.readingList=false;
   s.files=sortPreviewFiles(files);
   const i=path?s.files.findIndex(f=>fileKey(f.p)===fileKey(path)):0;
   drawPreviewFiles(s);
   if(i>=0&&s.files.length)return selectPreview(s,i);
-  $('previewTitle').textContent=path?previewName(path):'版本内没有文件';
+  $('previewTitle').textContent=path?previewName(path):'此版本没有可预览的 SW 原生文件';
   $('previewTitle').title=path;
-  sendPreview(s,{type:'missing',notice:path?'请选择左侧其他文件，或切换到包含此文件的版本。':'请选择其他版本。'})
+  sendPreview(s,{type:'missing',notice:path?'请选择左侧其他文件，或切换到包含此文件的版本。':'交换文件仍会保存在版本中，可取出副本后用 CAD 软件打开。'})
  }catch(e){
   if(s!==previewSession||s.serial!==serial)return;
   $('previewTitle').textContent='版本读取失败';
@@ -193,17 +193,17 @@ async function openModelPreview(requested='',local=false,pair=null,version=''){
  const ref=snapshot?refOf(snapshot):null;
  const {files,content}=await wait('正在读取预览模块…',async()=>{
   const content=await rpc('moduleContent',{module:'sw-preview'});
-  const files=ref?await rpc('files',ref):[];
+  const files=ref?(await rpc('files',ref)).filter(f=>swPreviewable(f.p)):[];
   return {files,content}
  });
  if(project!==proj()||!db)return;
  sortPreviewFiles(files);
- const target=requested||focusFile||'';
+ const target=requested||(focusFile&&swPreviewable(focusFile)?focusFile:'');
  const initial=files.findIndex(f=>fileKey(f.p)===fileKey(target));
  if(requested&&initial<0)throw Error('此版本没有所选文件，请刷新文件列表。');
  modal('SW 模型预览',`<div id="previewPane" class="${ref?'':'local-only'}">
  <aside class="preview-browser" ${ref?'':'hidden'}>
-  <div class="preview-tools"><div class="row"><b>版本文件</b><span class="grow"></span><small id="previewCount"></small></div>
+  <div class="preview-tools"><div class="row"><b>SW 原生文件</b><span class="grow"></span><small id="previewCount"></small></div>
   <input id="previewSearch" type="search" placeholder="按名称或路径查找" aria-label="查找模型">
   <select id="previewType" aria-label="文件类型"><option value="">全部类型</option><option value="assembly">装配体</option><option value="part">零件</option><option value="drawing">工程图</option></select></div>
   <div id="previewFiles" class="scroll"></div>

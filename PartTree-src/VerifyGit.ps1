@@ -168,6 +168,10 @@ foreach ($name in $expectedRepos.Keys) {
     foreach ($branch in $project.branches) {
         Assert-Check ($branch.id -cmatch '^[A-Za-z0-9_-]+$') "Invalid branch ID: $($branch.id)"
         Assert-Check ($observed.ContainsKey($branch.head)) "Unknown head for branch $($branch.id)"
+        if ($branch.PSObject.Properties['draft'] -and $branch.draft) {
+            Assert-Check ($branch.id -cne 'main' -and @($project.commits | Where-Object { $_.b -ceq $branch.id }).Count -eq 0) "Draft has history: $($branch.id)"
+            continue
+        }
         $ref = if ($branch.id -ceq 'main') { 'refs/heads/main' } else { 'refs/heads/work/' + $branch.id }
         $expectedRefs.Add($ref, $observed[$branch.head])
     }
@@ -199,5 +203,5 @@ foreach ($name in $expectedRepos.Keys) {
     $head = Invoke-ReadGit $repository @('symbolic-ref', 'HEAD')
     Assert-Check ($head -ceq 'refs/heads/main') "HEAD is not linked to main in $name"
     Assert-SameKeys $seenObjects $objects "Git objects of $name (only version metadata and release tags are permitted)"
-    Write-Output ("PASS {0}: {1} commits, {2} branches, {3} releases, {4} metadata objects, fsck clean" -f $name, $versions.Count, @($project.branches).Count, $releaseNumber, $objects.Count)
+    Write-Output ("PASS {0}: {1} commits, {2} branches, {3} releases, {4} metadata objects, fsck clean" -f $name, $versions.Count, ($expectedRefs.Count-$releaseNumber), $releaseNumber, $objects.Count)
 }

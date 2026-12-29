@@ -130,7 +130,7 @@ namespace PartTree {
             GitRunner.Oid(r.oid);
             SharedGraph.Validate(r);
             if(!Regex.IsMatch(r.projectId??"",@"\A[a-zA-Z0-9_-]{1,80}\z")||!Regex.IsMatch(r.version??"",@"\A[SR][0-9]{1,12}\z")
-                ||r.count<1||r.count>100000||r.bytes<1||r.bytes>(1L<<41))throw new InvalidDataException("无效的 NAS 记录。");
+                ||r.count<1||r.count>100000||r.bytes<0||r.bytes>(1L<<41))throw new InvalidDataException("无效的 NAS 记录。");
             DateTimeOffset dt;
             if(!DateTimeOffset.TryParse(r.time,CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out dt))throw new InvalidDataException("共享版本时间无效。");
             foreach(var s in new[]{r.project,r.branch,r.title,r.author})
@@ -141,8 +141,8 @@ namespace PartTree {
             var unique=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var sizes=new Dictionary<string,long>(StringComparer.Ordinal);
             foreach(var e in files) {
-                if(e==null||String.IsNullOrWhiteSpace(e.p)||e.size<=0||e.size>(1L<<37)||e.p.Length>1024||
-                   !unique.Add(e.p)||!Regex.IsMatch(e.p,@"\.(SLDPRT|SLDASM|SLDDRW)\z",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))
+                if(e==null||String.IsNullOrWhiteSpace(e.p)||e.size<0||e.size>(1L<<37)||e.p.Length>1024||
+                   !unique.Add(e.p))
                     throw new InvalidDataException("共享清单中包含异常文件。");
                 RequireHash(e.h);
                 long size;
@@ -153,6 +153,7 @@ namespace PartTree {
                        part.IndexOfAny(Path.GetInvalidFileNameChars())>=0||Device.IsMatch(part))
                         throw new InvalidDataException("共享清单包含无效路径，已停止取出。");
                 }
+                if(!Store.ProjectFile(e.p)||e.size==0&&Store.Cad(e.p))throw new InvalidDataException("共享清单中含有临时文件、受限路径或空 CAD 文件。");
             }
             foreach(var e in files){
                 for(var parent=Path.GetDirectoryName(e.p);!String.IsNullOrEmpty(parent);parent=Path.GetDirectoryName(parent))
@@ -208,17 +209,21 @@ namespace PartTree {
             var p=state.projects.Single(x=>!x.demo&&x.id==project);
             var c=p.commits.Single(x=>x.id==version&&x.key==key);
             var files=git.Files(project,version,key);
+            return PublishPrepared(store,p,c,state.git[p.id],files);
+        }
+        internal string PublishPrepared(Store store,GitVault.Project p,GitVault.Commit c,Dictionary<string,string> ids,List<Store.Entry> files) {
+            var key=c.key;
             CheckFiles(files);
             var manifest=Program.Utf.GetBytes(store.Manifest(key));
             if(manifest.Length>MaxManifest)throw new InvalidDataException("此版本的清单过大。");
-            var r=new Record {projectId=p.shareId??project,project=p.name,version=c.id,oid=state.git[p.id][c.id],branch=p.branches.Single(x=>x.id==c.b).name,
+            var r=new Record {projectId=p.shareId??p.id,project=p.name,version=c.id,oid=ids[c.id],branch=p.branches.Single(x=>x.id==c.b).name,
                 title=c.title,key=key,author=c.user,time=c.time,count=files.Count,bytes=files.Sum(e=>e.size)};
             // A reviewer of a clone controls its private main only. A clone
             // must never advance the source team's "主线" subscription.
             if(p.shareId!=null&&c.b=="main")r.branch="副本主线 · "+p.id.Substring(0,Math.Min(10,p.id.Length));
             var basis=p.commits.FirstOrDefault(x=>x.b=="main"&&x.id==c.@base);
             if(c.b!="main"&&basis!=null&&basis.key!=c.key)r.baseKey=basis.key;
-            r.links=SharedGraph.Links(p,state.git[p.id],c);
+            r.links=SharedGraph.Links(p,ids,c);
             Validate(r);
             Connect();Make(area);Make(records);Make(manifests);Make(objects);
             var json=Store.Json();

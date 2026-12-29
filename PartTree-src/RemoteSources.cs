@@ -192,11 +192,10 @@ namespace PartTree {
             Guard(dir.FullName,true);
             foreach(var item in dir.EnumerateFileSystemInfos()) {
                 stop.ThrowIfCancellationRequested();
+                if(!Store.Include(item))continue;
                 if(item is DirectoryInfo) {
-                    if(item.Name.Equals("PartTree-v1",StringComparison.OrdinalIgnoreCase)||item.Name.Equals(".git",StringComparison.OrdinalIgnoreCase)
-                        ||item.Name.EndsWith(".partial",StringComparison.OrdinalIgnoreCase))continue;
                     Walk((DirectoryInfo)item,prefix,all,stop,depth+1,metadataOnly);
-                } else if(Store.Cad(item.Name)) {
+                } else {
                     if((item.Attributes&(FileAttributes.ReparsePoint|FileAttributes.Offline))!=0)
                         throw new IOException("远端包含链接或离线占位文件。"+item.Name);
                     long length;
@@ -215,7 +214,7 @@ namespace PartTree {
                         Guard(item.FullName,false);
                         length=f.Length;stamp="?"+f.CreationTimeUtc.Ticks+"-"+f.LastWriteTimeUtc.Ticks+"-"+length;
                     }
-                    if(length<=0||length>(1L<<37))throw new IOException("远端文件正在保存、为空或过大。"+item.Name);
+                    if(length==0&&Store.Cad(item.Name)||length>(1L<<37))throw new IOException("远端文件正在保存、为空或过大。"+item.Name);
                     all.Add(new Store.Entry{p=item.FullName.Substring(prefix),h=stamp,size=length});
                     if(all.Count>100000)throw new IOException("远端文件超过 10 万个，请选择单个项目的文件夹。");
                 }
@@ -225,7 +224,7 @@ namespace PartTree {
             var all=new List<Store.Entry>();
             Walk(new DirectoryInfo(path),path.Length+1,all,stop,0,metadataOnly);
             all.Sort((x,y)=>StringComparer.Ordinal.Compare(x.p,y.p));
-            if(all.Count==0)throw new IOException("没有找到 SolidWorks 零件、装配体或工程图，请检查文件夹。原有版本已保留。");
+            if(all.Count==0)throw new IOException("没有找到可收录的项目文件，请检查文件夹。原有版本已保留。");
             if(all.Sum(e=>e.size)>(1L<<41))throw new IOException("远端项目超过容量限制。");
             return all;
         }
@@ -371,7 +370,7 @@ namespace PartTree {
                 v.notice="已读到 GitHub 清单，NAS 暂不可用。"+ex.Message;
             }
             NasStore.CheckFiles(plan.files);
-            if(plan.files.Any(e=>!Store.Cad(e.p)))throw new InvalidDataException("清单包含临时文件。");
+            if(plan.files.Any(e=>!Store.ProjectFile(e.p)))throw new InvalidDataException("清单包含临时文件。");
             v.key=Hash(plan.files);
             if(gh!=null&&gh.version.key!=v.key)throw new InvalidDataException("GitHub 文件清单不是 PartTree 标准格式。");
             v.changed=v.previous!=v.key||v.fetch!=null&&v.fetch.steps.Count>0&&!String.IsNullOrEmpty(picked);

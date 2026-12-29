@@ -31,8 +31,8 @@ namespace PartTree {
                 throw new InvalidDataException("版本时间无效。");
             return t.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture) + " +0000";
         }
-        public string Run(string dir,string args,string input=null,string author=null,string time=null) {
-            return RunCore(dir,args,input,author,time,true);
+        public string Run(string dir,string args,string input=null,string author=null,string time=null,string scratch=null) {
+            return RunCore(dir,args,input,author,time,true,scratch);
         }
         // Direct URL, no upstream or tracking refs. A wildcard matching no
         // branches/tags is allowed. Atomic push rejects a conflicting batch.
@@ -48,7 +48,7 @@ namespace PartTree {
                 : "ls-remote --refs --heads --tags -- "+url;
             return RunCore(dir,options+command,null,null,null,false);
         }
-        string RunCore(string dir,string args,string input,string author,string time,bool local) {
+        string RunCore(string dir,string args,string input,string author,string time,bool local,string scratch=null) {
             if (exe==null) throw new IOException("未找到 Git for Windows。请安装到标准目录后重启客户端。");
             var si = new ProcessStartInfo(exe,"-c core.hooksPath=NUL -c gc.auto=0 -c commit.gpgSign=false -c core.autocrlf=false -c i18n.commitEncoding=UTF-8 "+args) {
                 WorkingDirectory=dir, UseShellExecute=false, CreateNoWindow=true,
@@ -64,6 +64,12 @@ namespace PartTree {
             env["GIT_NO_REPLACE_OBJECTS"]="1";
             env["LC_ALL"]="C";
             if(args!="--version" && !args.StartsWith("init ")) env["GIT_DIR"]=".";
+            if(scratch!=null) {
+                // Quarantine new loose objects until the transfer is verified.
+                // The real repository is read-only for this process's objects.
+                env["GIT_OBJECT_DIRECTORY"]=scratch;
+                env["GIT_ALTERNATE_OBJECT_DIRECTORIES"]="\""+Path.Combine(dir,"objects").Replace('\\','/')+"\"";
+            }
             if(time!=null) {
                 var who=Regex.Replace(author??"",@"[<>\x00-\x1f]"," ").Trim(' ','.',',',';',':','"','\\','\'');
                 env["GIT_AUTHOR_NAME"]=String.IsNullOrEmpty(who)?"PartTree":who;

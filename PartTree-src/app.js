@@ -44,6 +44,10 @@ window.chrome.webview.addEventListener('message',e=>{
  if(e.data.swState){receiveSw(e.data.swState);return}
  if(e.data.authStage){loginProgress(e.data.authStage,e.data.seconds);return}
  const {id,error,result,tick}=e.data;
+ if(e.data.localChanges){
+  if(proj()?.auto&&!proj().demo&&!document.body.classList.contains('locked')&&!watching&&!busy&&!saving&&!$('dialog').open&&Date.now()-lastWatchError>5000)run(()=>scan(true));
+  return
+ }
  if(tick){
   if(db&&!document.body.classList.contains('locked')&&!busy&&!saving&&!$('dialog').open){
    if(!watching)run(async()=>{
@@ -136,10 +140,10 @@ async function openLog(){
  const ids=db.git[p.id];
  const h=Object.keys(log.parents).length;
  modal('Git 版本库',`<div class="row">${tag('已核对','good','ok')}<b>${esc(log.version)}</b></div>
-  <div class="note"><b>${h} 次提交　·　${p.branches.length} 条分支　·　${p.releases.length} 个发布标签</b><br>${esc(log.path)}</div>
+  <div class="note"><b>${h} 次提交　·　${publishedBranches(p).length} 条分支　·　${p.releases.length} 个发布标签</b><br>${esc(log.path)}</div>
   <div><b>${esc(c.id)}　${esc(c.title)}</b><div class="mono muted" style="word-break:break-all">${esc(oidOf(c))}</div>
   ${fact('父版本',log.parents[c.id].join(' + ')||'初始快照')}</div>
-  <div class="stack">${p.branches.map(b=>'<div class="row">'+icon('tree')+'<span class="grow ell">'+esc(b.name)+'</span><span class="mono">'+esc(log.heads[b.id])+' · '+esc(ids[log.heads[b.id]].slice(0,9))+'</span></div>').join('')}
+  <div class="stack">${publishedBranches(p).map(b=>'<div class="row">'+icon('tree')+'<span class="grow ell">'+esc(b.name)+'</span><span class="mono">'+esc(log.heads[b.id])+' · '+esc(ids[log.heads[b.id]].slice(0,9))+'</span></div>').join('')}
   ${p.releases.map((r,i)=>'<div class="row">'+icon('tag')+'<span class="grow ell">'+esc(r.name)+'</span><span class="mono">release/'+String(i+1).padStart(4,'0')+' → '+esc(r.ref)+'</span></div>').join('')}</div>
   <p class="hint">Git 管理版本关系与清单。CAD 文件保存在本机对象库中，备份时请复制整个 vault 目录。请只通过 PartTree 提交与发布。</p>`,btn('githubSettings','GitHub 联动','tree')+btn('openData','存档目录','file')+btn('cancel','完成','','primary'))
 }
@@ -151,17 +155,17 @@ async function githubSettings(){
   <div class="note">CAD 文件本体继续由 NAS 管理，本功能不会上传 SolidWorks 文件。</div>`,btn('cancel','取消')+btn('githubCheck','测试远端')+btn('githubSave','保存地址')+btn('githubPush','保存并推送','','primary'));
  $('githubRemote').value=info.remote||'';
 }
-async function persist({localOnly=false}={}){
+async function persist({localOnly=false,upload=null}={}){
  if(saving)throw Error('正在保存，请稍后再试。');
  saving=true;
  const value=JSON.stringify(db);
  try{
-  db.git=await rpc('save',{value});saved=JSON.stringify(db);if(!localOnly)queueCollabPublish();
+  db.git=upload?await rpc('uploadWork',{value,...upload}):await rpc('save',{value});saved=JSON.stringify(db);if(!localOnly)queueCollabPublish();
   const p=proj(),log=p&&gitCache.get(p.id);
-  if(p&&!p.demo&&(!log||Object.keys(log.parents).length!==p.commits.length||Object.keys(log.refs).length!==p.branches.length+p.releases.length)){
+  if(p&&!p.demo&&(!log||Object.keys(log.parents).length!==p.commits.length||Object.keys(log.refs).length!==publishedBranches(p).length+p.releases.length)){
    try{await loadLog(p)}catch(e){err=e.message;warn(e)}
   }
- }catch(e){if(saved)db=JSON.parse(saved);throw Error('保存失败。'+e.message)}
+ }catch(e){if(saved)db=JSON.parse(saved);throw Error((upload?'上传失败。':'保存失败。')+e.message)}
  finally{saving=false}
 }
 function collabEnabled(){return !!env?.nas&&!!proj()&&!proj().demo&&!proj().remoteClone}
@@ -250,7 +254,7 @@ function branchWorkStatus(p,b,lookup=new Map(p.commits.map(c=>[c.id,c]))){
 function engineeringSummary(p){
  const main=branch('main'),pending=p.reviews.filter(r=>r.status==='待审核').length,head=byId(work().head);
  const {autos:autoCount,stale}=branchWorkStatus(p,work());
- const files=(head?.changes||[]).map(x=>x.p),types={part:0,assembly:0,drawing:0};
+ const files=(head?.changes||[]).map(x=>x.p),types={part:0,assembly:0,drawing:0,exchange:0,other:0};
  files.forEach(f=>{const k=cadKind(f);if(k in types)types[k]++});
  const warnings=[];
  if(stale)warnings.push('主线已更新，送审前请对比');
@@ -260,12 +264,12 @@ function engineeringSummary(p){
  return {main,pending,autoCount,head,files,types,warnings,release:p.releases.find(r=>r.ref===main.head)};
 }
 function engineeringModal(){
- const p=proj(),s=engineeringSummary(p),counts=`${s.types.part} 零件 · ${s.types.assembly} 装配体 · ${s.types.drawing} 工程图`;
+ const p=proj(),s=engineeringSummary(p),counts=`${s.types.part} 零件 · ${s.types.assembly} 装配体 · ${s.types.drawing} 工程图${s.types.exchange?' · '+s.types.exchange+' 份交换文件':''}${s.types.other?' · '+s.types.other+' 份配套文件':''}`;
  const warnings=s.warnings.length?s.warnings.map(x=>tag(x,'amber','clock')).join(' '):tag('暂无提醒','good','ok');
- modal('工程摘要',`<div class="engineering-summary"><div class="metric"><small>主线</small><b>${esc(s.main.head)}</b><span>${esc(s.release?.name||'当前主线未发布')}</span></div><div class="metric"><small>当前工作分支</small><b>${esc(work().name)}</b><span>${esc(s.head.id)} · 共 ${s.head.count} 个文件</span></div><div class="metric"><small>本节点文件变更</small><b>${s.files.length} 项</b><span>${esc(counts)}</span></div><div class="metric"><small>项目待审核</small><b>${s.pending} 项</b><span>工作分支待整理 ${s.autoCount} 个小版本</span></div></div><h3>工程门禁提示</h3><div class="row wrap">${warnings}</div><p class="hint">统计基于已保存的工作分支最新节点。请在 SolidWorks 中复核实际装配关系、尺寸、公差和工程图。</p>`,btn('engineeringReview','打开审核','check')+btn('engineeringFiles','查看当前文件','file')+btn('cancel','完成','','primary'));
+ modal('工程摘要',`<div class="engineering-summary"><div class="metric"><small>主线</small><b>${esc(s.main.head)}</b><span>${esc(s.release?.name||'当前主线未发布')}</span></div><div class="metric"><small>${work().draft?'工作副本 · 未建分支':'当前工作分支'}</small><b>${esc(work().name)}</b><span>${esc(s.head.id)} · 共 ${s.head.count} 个文件</span></div><div class="metric"><small>本节点文件变更</small><b>${s.files.length} 项</b><span>${esc(counts)}</span></div><div class="metric"><small>项目待审核</small><b>${s.pending} 项</b><span>${s.autoCount?'旧版小版本待整理 '+s.autoCount+' 个':'待上传 '+(localDiff()?.changes.length||0)+' 项'}</span></div></div><h3>工程门禁提示</h3><div class="row wrap">${warnings}</div><p class="hint">文件统计基于工作目录对应的已存版本，待上传变更另计。请在 SolidWorks 中复核实际装配关系、尺寸、公差和工程图。</p>`,btn('engineeringReview','打开审核','check')+btn('engineeringFiles','查看当前文件','file')+btn('cancel','完成','','primary'));
 }
 function shortcutModal(){
- modal('工程师快捷操作','<div class="shortcut-list"><div><kbd>Ctrl</kbd> + <kbd>K</kbd><span>打开本窗口</span></div><div><kbd>F5</kbd><span>检查当前工作目录</span></div><div><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd><span>回到版本历史并刷新</span></div><div><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd><span>提交当前工作版本</span></div><div><kbd>Esc</kbd><span>关闭当前窗口</span></div></div><p class="hint">输入文字或打开对话框时暂停快捷操作。提交和刷新仍会经过同样的版本、锁定和审核检查。</p>',btn('cancel','完成','','primary'));
+ modal('工程师快捷操作','<div class="shortcut-list"><div><kbd>Ctrl</kbd> + <kbd>K</kbd><span>打开本窗口</span></div><div><kbd>F5</kbd><span>检查当前工作目录</span></div><div><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd><span>回到版本历史并刷新</span></div><div><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd><span>核对并上传变更</span></div><div><kbd>Esc</kbd><span>关闭当前窗口</span></div></div><p class="hint">输入文字或打开对话框时暂停快捷操作。刷新只检查文件变化。上传需要手动确认。</p>',btn('cancel','完成','','primary'));
 }
 function chromeUI(){
  const p=proj();
@@ -277,7 +281,7 @@ function chromeUI(){
  $('switcher').innerHTML=`<button data-act="switch">${icon('box')}<div class="grow"><b class="ell">${esc(p.name)}</b><small>${p.demo?'示例项目':p.remote?'已绑定远端':'本地项目'}</small></div>${icon('down')}</button>`;
  const n=p.reviews.filter(r=>r.status==='待审核').length;
  const nav=['tree','file','meeting','check','tasks','sw','nas'];if(env.modules?.length)nav.push('modules');
- $('nav').innerHTML=nav.map(k=>`<button class="${page===k?'active':''}" data-act="${k}">${icon(k==='modules'?'box':k)}${sections[k]}${k==='nas'?'<span class="badge" id="queueBadge" hidden></span>':''}${k==='check'&&n?'<span class="badge">'+n+'</span>':''}</button>`).join('');
+ $('nav').innerHTML=nav.map(k=>`<button class="${page===k?'active':''}" data-act="${k}">${icon(k==='modules'?'box':k)}${sections[k]}${k==='tree'&&!p.demo?'<span class="badge work-count" hidden></span>':''}${k==='nas'?'<span class="badge" id="queueBadge" hidden></span>':''}${k==='check'&&n?'<span class="badge">'+n+'</span>':''}</button>`).join('');
  $('nav').insertAdjacentHTML('beforeend','<button id="remoteNav" data-act="remoteOpen"></button>');remoteBadge();
  document.querySelector('[data-act=demo]').innerHTML=icon('demo')+'操作演练';
  document.querySelector('[data-act=demo]').classList.toggle('active',page==='demo');
@@ -299,14 +303,14 @@ function updateStatus(){
  if(page==='nas'){nasStatus();return}
  $('refresh').disabled=false;
  const p=proj();$('last').classList.toggle('alert',!!err);
- $('last').textContent=err?'检查失败 · 点击查看':p.demo?'示例数据 · 仅本机':(p.auto?'每 '+db.interval+' 秒检查':'手动检查')+(lastTime?' · '+lastTime:'');
+ $('last').textContent=err?'检查失败 · 点击查看':p.demo?'示例数据 · 仅本机':(p.auto?'监测中 · '+db.interval+' 秒复查':'手动检查')+(lastTime?' · '+lastTime:'');
  $('last').title=err||'';$('last').style.cursor=err?'pointer':'default';
  $('last').onclick=()=>{if(err)modal('检查变更失败','<p>'+esc(err)+'</p>',btn('cancel','知道了'))};
 }
 const topBar=(sub,actions)=>`<div class="pagehead"><div class="grow"><h1>${sections[page]}</h1><p class="ell">${esc(sub)}</p></div><div class="row">${actions}</div></div>`;
 function render(){
  const v=++versionOfView;
- chromeUI();
+ chromeUI();armWorkCheck();drawWorkChanges();
  if(!proj())return emptyWorkspace();
  const embedded=['tasks','demo'].includes(page);
  $('page').classList.toggle('embedded',embedded);
@@ -337,24 +341,25 @@ async function openModule(id){
 function historyPage(){
  const p=proj();
  const s=engineeringSummary(p);
- $('page').innerHTML=topBar('工作分支  /  '+work().name+'     ·     '+p.branches.length+' 条分支   ·   '+p.commits.length+' 个版本',btn('import','导入项目','file')+btn('new','新建分支','tree')+btn('commit','提交版本','save','primary'))+
- `<div class="engineering-strip"><span>主线 <b>${esc(s.main.head)}</b> ${s.release?'已发布':'未发布'}</span><span>工作版本 <b>${esc(s.head.id)}</b><span class="wide"> · ${s.head.count} 个文件</span></span><span title="零件 ${s.types.part} · 装配体 ${s.types.assembly} · 工程图 ${s.types.drawing}">本次变更 <b>${s.files.length}</b> 项</span>
- <span class="grow ell ${s.warnings.length?'engineering-warning':''}" title="${esc(s.warnings.join(' · '))}">${s.warnings.length?icon('clock')+' '+esc(s.warnings.join(' · ')):'暂无提醒'}</span>${btn('engineering','工程摘要','right','link small')}</div>`+
+ $('page').innerHTML=topBar((work().draft?'工作副本 · 未建分支':'工作分支')+'  /  '+work().name+'     ·     '+publishedBranches(p).length+' 条分支   ·   '+p.commits.length+' 个版本',btn('import','导入项目','file')+btn('new',p.demo?'新建分支':'新建工作副本','tree')+btn('commit',p.demo?'提交版本':'上传变更',p.demo?'save':'up','primary'))+workBanner()+
+ `<div class="engineering-strip"><span>主线 <b>${esc(s.main.head)}</b> ${s.release?'已发布':'未发布'}</span><span>工作版本 <b>${esc(s.head.id)}</b><span class="wide"> · ${s.head.count} 个文件</span></span><span title="零件 ${s.types.part} · 装配体 ${s.types.assembly} · 工程图 ${s.types.drawing} · 交换文件 ${s.types.exchange} · 配套文件 ${s.types.other}">${s.head.b==='main'?s.head.id+' 变更':s.head.auto?'旧版记录':'上次上传'} <b>${s.files.length}</b> 项</span>
+ <span class="grow ell ${s.warnings.length?'engineering-warning':''}" title="${esc(s.warnings.join(' · '))}">${s.warnings.length?icon('clock')+' '+esc(s.warnings.join(' · ')):'暂无审核提醒'}</span>${btn('engineering','工程摘要','right','link small')}</div>`+
  `<div class="split"><div class="pane timeline"><div class="toolbar">
- <select id="branchFilter" aria-label="筛选分支"><option value="">全部分支</option>${p.branches.map(b=>'<option value="'+esc(b.id)+'" '+(b.id===filter?'selected':'')+'>'+esc(b.name)+'</option>').join('')}</select>
+ <select id="branchFilter" aria-label="筛选分支"><option value="">全部分支</option>${publishedBranches(p).map(b=>'<option value="'+esc(b.id)+'" '+(b.id===filter?'selected':'')+'>'+esc(b.name)+'</option>').join('')}</select>
  <div class="find">${icon('search')}<input id="query" type="search" placeholder="版本、文件、编码或提交人" aria-label="搜索版本、文件、编码或提交人" value="${esc(query)}"></div>
  ${btn('bookmarks',bookmarkOnly?'显示全部':'关键节点','tag','small')}${focusFile?btn('clearFile','项目视角','close','small'):btn('file','按文件查看','box','small')}</div>
  ${focusFile?'<div class="note ell" title="'+esc(focusFile)+'">文件历史　'+esc(focusFile)+'</div>':''}
  <div class="headings"><div>分支图</div><div>版本与变更</div><div>作者 / 时间</div></div>
  <div id="list" class="scroll"></div></div><div class="pane detail" id="detail"></div></div>`;
  const info=$('page').querySelector('.pagehead p');
- info.innerHTML='工作分支　'+btn('switchWork',work().name,'down','link branchName')+
-    ' <span class="wide"> · '+p.branches.length+' 条分支</span> · '+p.commits.length+' 个版本';
+ info.innerHTML=(work().draft?'工作副本　':'工作分支　')+btn('switchWork',work().name,'down','link branchName')+(work().draft?' · 未建分支':'')+
+    ' <span class="wide"> · '+publishedBranches(p).length+' 条分支</span> · '+p.commits.length+' 个版本';
  if(!p.demo)info.innerHTML+='　'+btn('folder','打开目录','file','link wide',p.work);
  if(work().resolution&&!work().resolution.completed){
   const button=document.querySelector('.engineering-strip .grow');
   button.innerHTML=btn('resolutionInfo','待整理 '+work().resolution.version+' · 查看目录','merge','link small')
  }
+ drawWorkChanges();
  $('query').oninput=e=>{query=e.target.value;graph()};
  $('branchFilter').onchange=e=>{filter=e.target.value;graph()};graph();
 }
@@ -415,20 +420,28 @@ function art(){
  <rect x="76" y="87" width="56" height="10" rx="5" fill="#587ba1" stroke="#f8fbff" stroke-width="2"/><path d="M77 95h52" stroke="#abc5de" stroke-width="3"/>
  </g></svg><small>示例结构</small></div>`
 }
+// One set of CAD labels for file picking and presentation. Other files stay in the project.
+const cadExtension=path=>path.match(/\.[^.\\/]+$/)?.[0].toLowerCase()||'';
+const cadFormat=path=>env?.cadFormats?.[cadExtension(path)]||'';
+const cadKind=path=>({PRT:'part',ASM:'assembly',DRW:'drawing'})[cadFormat(path)]||(cadFormat(path)?'exchange':'other');
+const swPreviewable=path=>['part','assembly','drawing'].includes(cadKind(path));
+const cadLabel=path=>({part:'零件',assembly:'装配体',drawing:'工程图'})[cadKind(path)]||cadFormat(path)||'配套文件';
+const cadTypeOptions='<option value="">全部类型</option><option value="part">零件</option><option value="assembly">装配体</option><option value="drawing">工程图</option><option value="exchange">交换文件</option><option value="STEP">STEP / STP</option><option value="other">配套文件</option>';
+const matchCadType=(path,kind)=>!kind||cadKind(path)===kind||cadFormat(path)===kind;
 function fileIcon(path){
- const kind=path.split('.').at(-1).toUpperCase().slice(-3);
- return `<span class="ext" style="color:${kind==='ASM'?'#169880':kind==='PRT'?'#4383e3':'#b17a23'}">${esc(kind)}</span>`
+ const format=cadFormat(path),exchange=!swPreviewable(path);
+ const kind=format==='Parasolid'||format==='ACIS'?cadExtension(path).slice(1).toUpperCase():format||cadExtension(path).slice(1,7).toUpperCase()||'文件';
+ return `<span class="ext${exchange?' exchange':''}" style="color:${exchange?'var(--blue)':kind==='ASM'?'#169880':kind==='PRT'?'#4383e3':'#b17a23'}">${esc(kind)}</span>`
 }
-const cadKind=path=>{const ext=path.split('.').at(-1)?.toLowerCase();return ext==='sldprt'?'part':ext==='sldasm'?'assembly':ext==='slddrw'?'drawing':'other'};
 const baseName=path=>path.split(/[\\/]/).at(-1).toLowerCase();
-const stemName=path=>baseName(path).replace(/\.(sldprt|sldasm|slddrw)$/i,'');
+const stemName=path=>baseName(path).replace(/\.[^.]+$/,'');
 function grouped(items,key){
  const map=new Map();
  for(const item of items){const id=key(item);if(!id)continue;if(!map.has(id))map.set(id,[]);map.get(id).push(item)}
  return map;
 }
 function cadPeers(entries,file,index=grouped(entries,x=>stemName(x.p))){
- return (index.get(stemName(file.p))||[]).filter(x=>x!==file&&cadKind(x.p)!==cadKind(file.p));
+ return (index.get(stemName(file.p))||[]).filter(x=>x!==file&&cadFormat(x.p)&&cadFormat(file.p)&&cadFormat(x.p)!==cadFormat(file.p));
 }
 const codeKey=f=>(f.code||'').trim().toUpperCase();
 function projectMatches(owner){
@@ -476,7 +489,7 @@ function details(){
  ${relation?`<div class="sync-relation"><div class="row wrap">${tag(relation.label,relation.included?'good':relation.left?'amber':'')}<small>与工作版本 ${esc(work().head)} 相比</small></div>
  <div class="row wrap"><span>本机独有 <b>${relation.left}</b></span><span>对方独有 <b>${relation.right}</b></span><small>按提交计</small></div>
  <div class="row wrap">${btn('remoteCompareWork','对比文件','meeting','link small',c.id)}${mergeable?btn('new','只用此版工作','tree','link small'):''}</div></div>`:''}
- ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+'<div class="row wrap">'+(previewEnabled()?btn('previewVersion','模型预览','eye','small link'):'')+btn('nasShare','共享此版本到 NAS','nas','small link')+'</div>'}
+ ${p.demo?art():'<div class="divider"></div>'+fact('Git 提交',oidOf(c).slice(0,12))+(c.hasSw===false?'<small>本版无原生 SW 模型，可取出副本查看文件。</small>':'')+'<div class="row wrap">'+(previewEnabled()&&c.hasSw!==false?btn('previewVersion','模型预览','eye','small link'):'')+btn('nasShare','共享此版本到 NAS','nas','small link')+'</div>'}
  ${fact('来源版本',c.parents.join(' + ')||'初始快照')}${fact('文件总量',c.count+' 个　·　'+size(c.bytes))}
  ${c.engineering?`<div class="engineering-detail"><b>工程变更</b><div class="row wrap">${tag(engineeringLabel(engineeringTypes,c.engineering.type),'','check')}${tag('影响 '+engineeringLabel(engineeringImpacts,c.engineering.impact),c.engineering.impact==='high'?'amber':'gray')}${tag(engineeringLabel(engineeringChecks,c.engineering.verification),c.engineering.verification==='verified'?'good':'amber')}</div>${c.engineering.reason?'<small>变更原因　'+esc(c.engineering.reason)+'</small>':''}${c.engineering.scope?'<small>影响范围　'+esc(c.engineering.scope)+'</small>':''}${c.engineering.evidence?'<small>验证方法　'+esc(c.engineering.evidence)+'</small>':''}</div>`:''}
  ${remoteOriginDetail(c)}
@@ -490,36 +503,53 @@ function details(){
  ${c.changes.length>30?'<small>仅显示前 30 项</small>':''}
  </div><div class="foot">${foot}</div>`;
 }
-async function filesPage(v){
- const p=proj(),c=current();
- $('page').innerHTML=topBar(c.id+'  /  '+c.title,btn('tree','返回历史','tree')+(p.demo?'':btn('copy','取出副本','copy','primary')))+
- `<div class="pane timeline grow"><div class="toolbar"><div class="find">${icon('search')}<input type="search" id="findFile" placeholder="查找文件或编码"></div><select id="fileTypeFilter" aria-label="文件类型"><option value="">全部类型</option><option value="part">零件</option><option value="assembly">装配体</option><option value="drawing">工程图</option></select><div class="grow"></div><small id="fileCounter"></small></div><div class="scroll" id="fileRows">${empty('正在读取清单…')}</div></div>`;
+async function filesPage(v,keep=false){
+ const p=proj(),c=current(),atHead=c.id===work().head;
+ const previous=keep&&$('findFile')?{q:$('findFile').value,kind:$('fileTypeFilter').value,top:$('fileRows').scrollTop,
+  active:document.activeElement===$('findFile'),start:$('findFile').selectionStart,end:$('findFile').selectionEnd}:null;
+ $('page').innerHTML=topBar(c.id+'  /  '+c.title,(atHead?'':btn('engineeringFiles','工作版本 '+work().head,'refresh','small'))+btn('tree','返回历史','tree')+(p.demo?'':btn('copy','取出 '+c.id,'copy')+(atHead?btn('commit','上传变更','up','primary'):'')))+workBanner()+
+ `<div class="pane timeline grow"><div class="toolbar"><div class="find">${icon('search')}<input type="search" id="findFile" placeholder="查找文件或编码"></div><select id="fileTypeFilter" aria-label="文件类型">${cadTypeOptions}</select><div class="grow"></div><small id="fileCounter"></small></div><div class="scroll" id="fileRows">${empty('正在读取清单…')}</div></div>`;
+ drawWorkChanges();
+ if(previous){
+  $('findFile').value=previous.q;$('fileTypeFilter').value=previous.kind;
+  if(previous.active){$('findFile').focus({preventScroll:true});$('findFile').setSelectionRange(previous.start,previous.end)}
+ }
  const entries=p.demo?p.files:await rpc('files',refOf(c));
  if(v!==versionOfView)return;
  const codes=new Map(p.codes.map(x=>[fileKey(x.p),x]));
- codeFiles=entries.map(f=>({...codes.get(fileKey(f.p)),...f}));
- const stems=grouped(codeFiles,x=>stemName(x.p));
+ const savedFiles=entries.map(f=>({...codes.get(fileKey(f.p)),...f}));
+ const stems=grouped(savedFiles,x=>stemName(x.p));
  let matchProject=projectMatches(p);
  const draw=()=>{
   const q=$('findFile').value.trim().toLowerCase(),kind=$('fileTypeFilter').value;
+  const diff=atHead?localDiff():null,changes=diff?.changes||[],byPath=new Map(savedFiles.map(f=>[f.p,f]));
+  $('page').querySelector('.pagehead p').textContent=changes.length?'当前工作目录 · 对比 '+c.id:c.id+'  /  '+c.title;
+  const edits=new Set(changes.map(x=>x.p));
+  codeFiles=changes.map(x=>({...byPath.get(x.p),...x})).concat(savedFiles.filter(f=>!edits.has(f.p)));
   let visible=0,bytes=0;
   $('fileRows').innerHTML=`<table class="table filetable"><thead><tr><th>文件 / 相对路径</th><th>自定义编码</th><th>关联项目</th><th>关联 CAD</th><th>大小</th><th>操作</th></tr></thead><tbody>${codeFiles.map((f,i)=>{
-   if((kind&&cadKind(f.p)!==kind)||![f.p,f.id,f.code].join(' ').toLowerCase().includes(q))return '';
-   visible++;bytes+=f.size;
+   if(!matchCadType(f.p,kind)||![f.p,f.id,f.code].join(' ').toLowerCase().includes(q))return '';
+   visible++;if(f.op!=='移除')bytes+=f.size;
+   if(f.op)return `<tr class="work-file"><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${esc(f.code||'—')}</td><td colspan="2">${tag('待上传 · '+f.op,f.op==='新增'?'good':'amber')}</td><td>${f.op==='移除'?'—':size(f.size)}</td><td>${btn('workDetails','查看变更','up','link small')}</td></tr>`;
    const related=matchProject(f),decision=p.sharedDecisions?.[f.id||f.p],peers=cadPeers(codeFiles,f,stems);
-   return `<tr><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${btn('code',f.code||'设置编码','','link',i)}</td><td>${related.length?btn('sharedImpact',decision?.mode==='clone'?'待另存为新件':related.length+' 个关联项目','clock','small amber',i):tag('本项目','gray')}</td><td>${peers.length?btn('cadLinks',peers.length+' 个关联文件','merge','small',i):tag('未发现','gray')}</td><td style="white-space:nowrap">${size(f.size)}</td><td><div class="row wrap file-actions">${!p.demo&&previewEnabled()?btn('previewFile','预览','eye','small',i):''}${btn('focus','文件历史','tree','small',i)}</div></td></tr>`
+   return `<tr><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${btn('code',f.code||'设置编码','','link',i)}</td><td>${related.length?btn('sharedImpact',decision?.mode==='clone'?'待另存为新件':related.length+' 个关联项目','clock','small amber',i):tag('本项目','gray')}</td><td>${peers.length?btn('cadLinks',peers.length+' 个关联文件','merge','small',i):tag('未发现','gray')}</td><td style="white-space:nowrap">${size(f.size)}</td><td><div class="row wrap file-actions">${!p.demo&&previewEnabled()&&swPreviewable(f.p)?btn('previewFile','预览','eye','small',i):''}${btn('focus','文件历史','tree','small',i)}</div></td></tr>`
   }).join('')}</tbody></table>`;
-  $('fileCounter').textContent=`${visible} / ${entries.length} 个文件 · ${size(bytes)}`;
+  $('fileCounter').textContent=`${visible} / ${codeFiles.length} 项 · ${size(bytes)}${changes.length?' · 工作目录':''}`;
   if(!visible)$('fileRows').innerHTML=empty('没有符合条件的文件')+'<div class="empty">'+btn('clearFiles','清除筛选','close')+'</div>';
   $('fileRows').scrollTop=0;
  };
+ $('fileRows').addEventListener('workChanges',()=>{
+  if(v!==versionOfView)return;
+  const top=$('fileRows').scrollTop;draw();$('fileRows').scrollTop=top
+ });
  $('fileRows').addEventListener('projectsChanged',()=>{
   const scroll=$('fileRows').scrollTop;
   matchProject=projectMatches(p);
   draw();
   $('fileRows').scrollTop=scroll
  });
- $('findFile').oninput=draw;$('fileTypeFilter').onchange=draw;draw()
+ $('findFile').oninput=draw;$('fileTypeFilter').onchange=draw;draw();
+ if(previous)$('fileRows').scrollTop=previous.top
 }
 function reviewPage(){
  const p=proj(), main=branch('main'),shared=(p.collabReviews||[]).filter(x=>!p.reviews.some(y=>y.id===x.id));
@@ -551,6 +581,60 @@ function addCommit(data,title,auto,apply){
  p.commits.push(c);b.head=c.id;codeChanges(p,c.changes);
  if(apply)addReview(c);return c;
 }
+// Working changes are deliberately outside the serialized project. A result
+// belongs only to the signed-in project, folder token and parent it inspected.
+const workChanges=new Map();
+const publishedBranches=p=>p.branches.filter(b=>!b.draft);
+const workKey=(p=proj(),b=work())=>[p.id,b.id,b.token,b.head].join('/');
+const localDiff=()=>workChanges.get(workKey());
+const workBanner=()=>proj().demo?'':'<div id="workBar" class="work-bar" aria-live="polite" hidden></div>';
+let armTimer,watchScope='',lastWatchError=0;
+function resetWorkChecks(){
+ clearTimeout(armTimer);watchScope='';workChanges.clear();lastWatchError=0
+}
+function armWorkCheck(){
+ const p=proj();
+ if(!p||p.demo||!p.auto){watchScope='';clearTimeout(armTimer);return}
+ const key=workKey();
+ if(watchScope===key)return;
+ watchScope=key;clearTimeout(armTimer);
+ const start=()=>{
+  if(!db||watchScope!==key||!proj()?.auto||workKey()!==key)return;
+  if(busy||watching||saving||$('dialog').open||document.body.classList.contains('locked')){armTimer=setTimeout(start,700);return}
+  run(()=>scan(true))
+ };
+ armTimer=setTimeout(start,800)
+}
+function drawWorkChanges(){
+ const p=proj();if(!p||p.demo)return;
+ const data=localDiff(),rows=data?.changes||[],n=rows.length;
+ for(const el of document.querySelectorAll('.work-count')){
+  el.hidden=!n;el.textContent=n;el.title=n+' 项工作目录变更待上传'
+ }
+ const bar=$('workBar');if(!bar)return;
+ bar.hidden=!n;
+ if(!n){bar.replaceChildren();return}
+ const first=rows[0],label=n===1?first.op+' '+first.p:rows.slice(0,3).map(f=>f.p).join('、')+(n>3?' …':'');
+ const status=['新增','修改','移除'].map(op=>{const total=rows.filter(x=>x.op===op).length;return total?op+' '+total:''}).filter(Boolean).join(' · ');
+ bar.innerHTML=`<b>${icon('up')} 待上传 ${n} 项</b><span class="ell grow" title="${esc(label)}">${esc(label)}</span><span class="wide">${esc(status)}</span>${btn('workDetails','查看变更','right','link small')}`
+}
+function showWorkChanges(){
+ const data=localDiff(),b=work();
+ if(!data?.changes?.length)return toast('当前没有待上传的变更。');
+ modal('待上传的变更',`<div class="row wrap">${tag(b.name,'','tree')}<b>对比 ${esc(b.head)} · ${data.changes.length} 项</b></div>
+ <div class="hint">${esc(b.path)}</div><div class="work-list">${data.changes.map(changeLine).join('')}</div>
+ <p class="hint">文件仍在工作目录中。检查不会保存版本或上传文件。${b.draft?'首次上传后才会创建分支。':'上传后更新当前分支。'}主线仍需审核。</p>`,
+ btn('cancel','关闭')+btn('folder','打开目录','file','',b.id)+btn('commit','上传变更','up','primary'))
+}
+const changeLine=x=>`<div class="fileline">${fileIcon(x.p)}<span class="grow">${esc(x.p)}</span>${tag(x.op,x.op==='移除'?'amber':x.op==='新增'?'good':'gray')}</div>`;
+function rememberWork(data){
+ const key=workKey(),before=workChanges.get(key);
+ if(data.changes?.length)workChanges.set(key,data);else workChanges.delete(key);
+ if(before?.key===localDiff()?.key)return false;
+ drawWorkChanges();
+ if(page==='file')$('fileRows')?.dispatchEvent(new Event('workChanges'));
+ return true
+}
 async function scan(background){
  if(watching)return;const p=proj();
  if(p.demo){render();toast('示例项目已刷新');return}
@@ -558,17 +642,12 @@ async function scan(background){
  watching=true;
  try{
   if(!background)await loadLog(p);
-  const data=await rpc('capture',{token:b.token,key:last.key,background:background?'yes':'no'});
-  if(data.deferred)return;
-  if(!db||p!==proj()||b!==work()||b.head!==last.id||saving||$('dialog').open)return;
-  err='';lastTime=new Date().toLocaleTimeString('zh-CN',{hour12:false});
-  if(data.key===last.key){if(!background)toast('文件内容没有变化，未增加版本。');return}
-  const c=addCommit(data,'自动记录 '+data.changes.length+' 个文件变更',true,false);
-  await persist();
-  if(page==='tree'&&!$('dialog').open){if(selected===last.id&&!filter&&!query&&!focusFile)selected=c.id;render()}
-  if(autoRule()&&!nasView.sending&&!nasView.checking)await run(()=>queueCall('nasQueue'));
-  toast('工作分支已保存小版本 '+c.id);
- }catch(e){err=e.message;if(!background)warn(e)}
+  const data=await rpc('inspect',{token:b.token,key:last.key,background:background?'yes':'no'});
+  if(data.deferred||!db||p!==proj()||b!==work()||b.head!==last.id||saving||$('dialog').open)return;
+  lastWatchError=0;err='';lastTime=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+  const changed=rememberWork(data);
+  if(changed||!background)toast(data.changes?.length?data.changes.length+' 项变更待上传，尚未创建版本。':'工作目录与 '+last.id+' 一致。')
+ }catch(e){err=e.message;lastWatchError=Date.now();if(!background)warn(e)}
  finally{watching=false;if(proj())updateStatus()}
 }
 let picking=null,actionId='',draft=null;
@@ -580,7 +659,7 @@ async function pick(fixture=''){
  if(exists&&projectRemoved(exists.id)){removedProjectList(exists.id);return}
  if(exists){await activate(exists.id);toast('已打开登记该目录的项目。');return}
  picking=a;
- modal('导入本地项目',field('项目名称',`<input type="text" id="title" maxlength="60" value="${esc(a.name)}">`)+`<div class="note">${esc(a.path)}</div><p class="hint">递归记录零件、装配体和工程图，原文件保持原位。库中会保存文件副本，文件夹之外的引用不会跟随。请先确认项目目录完整。</p><label class="row"><input type="checkbox" id="auto" checked>每 ${db.interval} 秒检查当前工作分支，变化时保存</label>`,confirmButtons('importOK','建立初始版本'))
+ modal('导入本地项目',field('项目名称',`<input type="text" id="title" maxlength="60" value="${esc(a.name)}">`)+`<div class="note">${esc(a.path)}</div><p class="hint">初始版本包含本目录及子目录的 SW、STEP、STP、图纸、表格和其他普通文件。排除临时文件、隐藏项及程序等。请核对目录范围。之后只在手动上传变更时创建工作分支。</p><label class="row"><input type="checkbox" id="auto" checked>监测文件变化，每 ${db.interval} 秒复查，只提醒、不保存</label>`,confirmButtons('importOK','建立初始版本'))
 }
 function required(id='title'){const s=$(id).value.trim();if(!s)throw Error('请填写必填内容。');return s}
 async function activate(id){
@@ -592,33 +671,55 @@ async function importOK(){
  closeModal();
  await wait('正在校验文件并建立初始快照…',async()=>{
   const data=await rpc('capture',{token:a.token,key:''});
-  const p={id:uid(),collabId:stableCollabId(name),name,auto,demo:false,owner:env.user,codePattern:'',work:'a',codes:[],branches:[{id:'main',name:'主线',head:'R01'},{...a,name:'个人设计',id:'a',head:'R01',base:'R01'}],commits:[{...data,id:'R01',title:'导入初始装配与零件',user:env.user,time:now(),b:'main',parents:[]}],reviews:[],releases:[]};
+  const p={id:uid(),collabId:stableCollabId(name),name,auto,demo:false,owner:env.user,codePattern:'',work:'a',codes:[],branches:[{id:'main',name:'主线',head:'R01'},{...a,name:'个人设计',id:'a',draft:true,head:'R01',base:'R01'}],commits:[{...data,id:'R01',title:'导入初始项目文件',user:env.user,time:now(),b:'main',parents:[]}],reviews:[],releases:[]};
   codeChanges(p,data.changes);db.projects.push(p);await activate(p.id);toast('已保存初始版本，收录 '+data.count+' 个文件。')
  })
 }
 function selectWork(){
- const p=proj();return field('工作分支',`<select id="work">${p.branches.slice(1).filter(b=>!b.tracking).map(b=>`<option value="${b.id}" ${b.id===p.work?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`)
+ const p=proj();return field('工作目录与分支',`<select id="work">${p.branches.slice(1).filter(b=>!b.tracking).map(b=>`<option value="${b.id}" ${b.id===p.work?'selected':''}>${esc(b.name)}${b.draft?' · 未建分支':''}</option>`).join('')}</select>`)
 }
 async function beginCommit(){
  const p=proj(),b=work(),last=byId(b.head);
  let ref=last;
  while(ref?.auto&&ref.b===b.id)ref=byId(ref.parents[0]);
  if(!ref)throw Error('找不到分支基准，请检查历史。');
- const diff=p.demo?{key:uid(),changes:[{p:p.files[1].p,op:'修改'}],count:7,bytes:last.bytes}:await wait('正在读取工作目录并比对版本…',()=>rpc('capture',{token:b.token,key:ref.key}));
- if(!diff.changes.length&&!(b.resolution?.work&&!b.resolution.completed)){toast('与上次手动版本内容相同，未重复提交。');return}
- draft={project:p.id,b:b.id,head:last.id,base:ref.id,data:diff};
+ let diff=p.demo?{key:uid(),changes:[{p:p.files[1].p,op:'修改'}],count:7,bytes:last.bytes}:await wait('正在读取工作目录并比对版本…',()=>rpc('inspect',{token:b.token,key:ref.key}));
+ if(!p.demo&&ref!==last&&!diff.changes.length&&diff.key!==last.key){
+  // A legacy automatic tip can itself be reverted to a previous manual
+  // version. Compare the disk against that tip so the revert can be uploaded.
+  ref=last;
+  diff=await wait('正在核对旧版小版本…',()=>rpc('inspect',{token:b.token,key:last.key}))
+ }
+ if(!p.demo&&ref===last)rememberWork(diff);
+ if(!diff.changes.length&&!(b.resolution?.work&&!b.resolution.completed)){toast('工作目录与上次上传一致，无需重复上传。');return}
+ draft={project:p.id,b:b.id,head:last.id,base:ref.id,data:diff,address:env.nas,generation:nasView.generation};
  const typeOptions=engineeringTypes.map(x=>`<option value="${x[0]}">${x[1]}</option>`).join('');
  const impactOptions=engineeringImpacts.map(x=>`<option value="${x[0]}" ${x[0]==='medium'?'selected':''}>${x[1]}</option>`).join('');
  const checkOptions=engineeringChecks.map(x=>`<option value="${x[0]}" ${x[0]==='pending'?'selected':''}>${x[1]}</option>`).join('');
- modal('提交版本',`<div class="row">${tag(b.name,'','tree')}<span class="hint">${p.demo?'演示提交 · 不读取实际文件':esc(b.path)}</span></div>`+
- field('修改说明','<textarea id="title" rows="3" maxlength="240" placeholder="说明本次修改内容"></textarea>')+
+ const dest=p.demo?'':`<div class="upload-plan">
+  <div class="row wrap">${b.draft?'<div class="grow">'+field('上传后新建分支','<input id="uploadBranch" maxlength="36" value="'+esc(b.name)+'">')+'</div>':'<div class="grow">'+field('更新当前分支',tag(b.name,'','tree'))+'</div>'}
+  <div class="grow">${field('上传到',`<select id="uploadTarget"><option value="local">本机版本库 · 仅本机</option>${env.nas?'<option value="nas">NAS 共享目录 + 本机版本库</option>':''}</select>`)}</div></div>
+  <div class="hint" id="uploadNotice"></div></div>`;
+ modal(p.demo?'提交版本':'上传变更',`<div class="hint">${p.demo?'演示提交 · 不读取实际文件':'工作目录　'+esc(b.path)}</div>`+dest+
+ '<div id="commitPreview"></div>'+
+ field('修改说明','<textarea id="title" rows="2" maxlength="240" placeholder="说明本次修改内容"></textarea>')+
  `<div class="row wrap"><div class="grow">${field('变更类型',`<select id="changeType">${typeOptions}</select>`)}</div><div class="grow">${field('影响等级',`<select id="changeImpact">${impactOptions}</select>`)}</div><div class="grow">${field('验证状态',`<select id="changeVerification">${checkOptions}</select>`)}</div></div>`+
  `<details class="engineering-template"><summary>填写设计变更记录（推荐）</summary><div class="stack">${field('变更原因','<input type="text" id="changeReason" maxlength="180" placeholder="为什么要改，例如干涉、强度或客户要求">')}${field('影响范围','<input type="text" id="changeScope" maxlength="180" placeholder="涉及哪些零件、装配关系、工程图或工艺">')}${field('验证方法','<input type="text" id="changeEvidence" maxlength="180" placeholder="如何验证，例如装配试装、测量或评审记录">')}</div></details>`+
- '<div id="commitPreview"></div><p class="hint">确认时重新核对已保存到磁盘的文件。提交后主线保持原状。</p>',
- btn('cancel','取消')+btn('onlyCommit','仅提交')+btn('sendCommit','提交并申请合并','','primary'));
+ '<p class="hint">确认时重新核对文件，上传不改变主线。送审将登记合并申请。</p>',
+ btn('cancel','取消')+btn('sendCommit','提交并申请合并')+btn('onlyCommit','仅提交','up','primary'));
  if(b.resolution&&!b.resolution.completed){
   const r=b.resolution;
   $('commitPreview').insertAdjacentHTML('beforebegin','<label class="note row"><input id="resolutionCheck" type="checkbox">已在 SolidWorks 核对 '+esc(r.main)+' 与 '+esc(r.version)+' 的文件取舍、手工修改和装配引用</label>')
+ }
+ if(!p.demo){
+  const target=$('uploadTarget');
+  target.onchange=()=>{
+   const remote=target.value==='nas';
+   $('uploadNotice').textContent=remote?'将完整项目文件、相对路径、署名和说明共享到 '+env.nas+'。有该目录读取权限的成员均可取用。':'仅写入本机版本库。'+(env.nas?'可切换到 NAS 共享目录。':'如需团队共享，请先在「NAS 共享」设置地址。');
+   $('dialog').querySelector('[data-act=onlyCommit]').textContent=remote?'上传到 NAS':'上传到本机库';
+   $('dialog').querySelector('[data-act=sendCommit]').textContent=remote?'上传到 NAS 并送审':'上传到本机库并送审'
+  };
+  target.onchange()
  }
  drawDraft()
 }
@@ -631,7 +732,7 @@ function drawDraft(){
   const f=index.get(fileKey(change.p))||change,related=find(f);
   if(related.length)draft.impacts.push({file:f.p,projects:related.map(x=>x.id),names:related.map(x=>x.name)})
  }
- $('commitPreview').innerHTML=`<div class="note preview-files"><b>与 ${esc(draft.base)} 相比 · ${diff.changes.length} 个文件变更</b>${diff.changes.map(x=>'<div>'+esc(x.op)+'　'+esc(x.p)+'</div>').join('')}</div>`+
+ $('commitPreview').innerHTML=`<div class="note preview-files"><b>对比 ${esc(draft.base)} · ${diff.changes.length} 项变更</b>　目标版本共 ${diff.count} 个文件 · ${size(diff.bytes)}${diff.changes.map(changeLine).join('')}</div>`+
  (draft.impacts.length?`<div class="stack impact-check"><h3>请核对跨项目使用范围</h3><p class="hint">同名或同编码仅作为线索。决定只记入本次变更，不会改名、写回其他项目或修改 SolidWorks 引用。另存新件需在 SolidWorks 中完成并核对。</p>
  ${draft.impacts.map((x,i)=>field(x.file+'　·　'+x.names.join('、'),`<select id="impact-${i}"><option value="">请选择处理方式</option>${Object.entries(impactLabels).map(([v,t])=>`<option value="${v}">${esc(t)}</option>`).join('')}</select>`)).join('')}</div>`:'')
 }
@@ -640,12 +741,14 @@ async function commitOK(apply){
  const p=proj(),b=work();
  if(!draft||p.id!==draft.project||draft.b!==b.id||b.head!==draft.head)throw Error('工作分支已改变，请重新提交。');
  if(!p.demo){
-  const fresh=await wait('正在复核提交前的文件状态…',()=>rpc('capture',{token:b.token,key:byId(draft.base).key}));
+  const fresh=await wait('正在复核上传前的文件状态…',()=>rpc('inspect',{token:b.token,key:byId(draft.base).key}));
+  if(draft.base===b.head)rememberWork(fresh);
   if(fresh.key!==draft.data.key){
    draft.data=fresh;drawDraft();$('changeVerification').value='pending';if($('resolutionCheck'))$('resolutionCheck').checked=false;
    $('commitPreview').scrollIntoView({block:'nearest'});
    throw Error(fresh.changes.length?'填写期间文件又发生变化。预览已更新，说明已保留，请重新核对后再提交。':'文件已恢复到基准版本，没有可提交的变更。')
   }
+  if(!fresh.count)throw Error('工作目录已空。请先核对目录，已有版本不会被覆盖。');
   if(!fresh.changes.length&&!(b.resolution?.work&&!b.resolution.completed))throw Error('当前没有可提交的变更。')
  }
  if($('resolutionCheck')&&!$('resolutionCheck').checked)throw Error('请在 SolidWorks 完成人工整理核对后勾选确认。');
@@ -655,6 +758,13 @@ async function commitOK(apply){
   return {...x,mode}
  });
  const engineering={type:$('changeType')?.value||'other',impact:$('changeImpact')?.value||'medium',verification:$('changeVerification')?.value||'pending',reason:$('changeReason')?.value.trim()||'',scope:$('changeScope')?.value.trim()||'',evidence:$('changeEvidence')?.value.trim()||''};
+ const oldKey=workKey(),destination=$('uploadTarget')?.value||'local';
+ if(destination==='nas'&&(!draft.address||draft.address!==env.nas||draft.generation!==nasView.generation))throw Error('NAS 地址已更改，请重新核对目标。');
+ if(b.draft){
+  const name=required('uploadBranch');
+  if(p.branches.some(x=>x!==b&&x.name.toLowerCase()===name.toLowerCase()))throw Error('分支名称已存在。');
+  b.name=name;delete b.draft
+ }
  const c=addCommit({...draft.data,engineering,sharedChecks},title,false,apply);
  if(b.resolution&&!b.resolution.completed){
   c.parents.push(b.resolution.version);
@@ -665,19 +775,24 @@ async function commitOK(apply){
   p.sharedDecisions??={};const codes=new Map(p.codes.map(f=>[f.p,f.id]));
   for(const item of sharedChecks)p.sharedDecisions[codes.get(item.file)||item.file]={...item,time:c.time}
  }
- await persist();draft=null;closeModal();resetView();render();toast('已保存 '+c.id+(apply?'，已提交审核':''))
+ const remote=destination==='nas';
+ const upload=p.demo?null:{...refOf(c),token:b.token,destination,address:draft.address,generation:draft.generation};
+ await wait(remote?'正在上传并校验 NAS 版本…':'正在校验并写入本机版本库…',()=>persist({upload,localOnly:!apply}));
+ workChanges.delete(oldKey);if(remote)nasView.last='';
+ draft=null;closeModal();resetView();render();
+ toast((p.demo?'已保存 ':remote?'已上传至 NAS 和本机库 ':'已上传至本机库 ')+c.id+(apply?'，已提交审核':''))
 }
 async function newBranch(){
  const name=required(),p=proj(),c=current();
  if(p.branches.some(b=>b.name.toLowerCase()===name.toLowerCase()))throw Error('分支名称已存在。');
  closeModal();
- const copy=p.demo?{}:await wait('正在创建分支工作副本…',()=>rpc('copy',{...refOf(c),branch:'yes'}));
+ const copy=p.demo?{}:await wait('正在取出工作副本…',()=>rpc('copy',{...refOf(c),branch:'yes'}));
  if(!copy)return;
  const id=uid();
  const base=c.b==='main'?c.id:branch(c.b).head===c.id?branch(c.b).base:(p.commits.slice().reverse().find(m=>m.b==='main'&&m.parents.includes(c.id))?.id||c.base||branch(c.b).initialBase||branch(c.b).base);
- p.branches.push({...copy,id,name,head:c.id,base});p.work=id;
+ p.branches.push({...copy,id,name,head:c.id,base,draft:!p.demo});p.work=id;
  await persist();resetView();render();
- if(!p.demo)modal('分支工作副本已就绪','<p>请在以下目录的副本中继续设计，并在 SolidWorks 中核对引用。</p><div class="note">'+esc(copy.path)+'</div>',btn('cancel','完成')+btn('folder','打开目录','file','primary',id));else toast('已切换至 '+name)
+ if(!p.demo)modal('工作副本已就绪','<p>请在以下目录继续设计，并在 SolidWorks 中核对引用。首次上传后创建分支。</p><div class="note">'+esc(copy.path)+'</div>',btn('cancel','完成')+btn('folder','打开目录','file','primary',id));else toast('已切换至 '+name)
 }
 async function decide(approve){
  const p=proj(),r=p.reviews.find(x=>x.id===actionId),c=byId(r.ref),m=branch('main'),b=branch(c.b);
@@ -706,7 +821,7 @@ async function decide(approve){
 function settings(){
  const p=proj(),s=db.skin;
  modal('本机设置',selectWork()+`<div class="note" id="workpath"></div>
- <div class="row between"><label class="row"><input type="checkbox" id="auto" ${p.auto?'checked':''} ${p.demo?'disabled':''}>自动检查当前工作目录</label><label class="row"><input style="width:84px" type="number" id="interval" min="5" max="3600" value="${db.interval}"> 秒</label></div>
+ <div class="row between"><label class="row"><input type="checkbox" id="auto" ${p.auto?'checked':''} ${p.demo?'disabled':''}>监测工作目录，仅提醒</label><label class="row"><input style="width:84px" type="number" id="interval" min="5" max="3600" value="${db.interval}"> 秒</label></div>
  ${p.demo?field('模拟负责人','<select id="owner"><option>项目负责人</option><option>设计师 A</option><option>设计师 B</option></select>'):field('项目负责人 · GitHub 用户名','<input id="owner" type="text" maxlength="39" spellcheck="false" autocomplete="off">')+
  `<div class="hint">登录人 ${esc(env.user)}。本机由负责人审核、发布。指定其他用户名后，本机暂停审核和发布，仍可保存、共享送审版本。账号存档相互独立，设置不会转移文件或变更 NAS 权限。
  <label id="confirmOwner" class="row" hidden><input type="checkbox" id="ownerChange">确认更换本机负责人并记录交接</label>
@@ -721,7 +836,7 @@ function settings(){
  ${field('主题色','<input type="color" id="accent">')}${field('示意背景','<input type="color" id="background">')}
  ${field('字号','<select id="font"><option>12</option><option>13</option><option>14</option><option>16</option></select>')}
  ${field('间距','<select id="density"><option value="compact">紧凑</option><option value="standard">标准</option><option value="relaxed">宽松</option></select>')}
- </div><small>本机存档　${esc(env.home)}</small><p class="hint">快捷操作　Ctrl+K 打开快捷键，F5 检查变更，Ctrl+Shift+R 返回历史并刷新，Ctrl+Shift+V 提交当前版本。</p>`,btn('openData','存档目录','file','link small')+btn('shortcuts','快捷键','','link small')+btn('license','组件许可','','link small')+'<div class="grow"></div>'+confirmButtons('prefs','保存设置'));
+ </div><small>本机存档　${esc(env.home)}</small><p class="hint">快捷操作　Ctrl+K 打开快捷键，F5 检查变更，Ctrl+Shift+R 返回历史并刷新，Ctrl+Shift+V 核对并上传变更。</p>`,btn('openData','存档目录','file','link small')+btn('shortcuts','快捷键','','link small')+btn('license','组件许可','','link small')+'<div class="grow"></div>'+confirmButtons('prefs','保存设置'));
  $('work').onchange=()=>$('workpath').textContent=p.demo?'当前为示例项目。导入本机项目后可定时检查文件。':branch($('work').value).path;
  $('work').onchange();$('owner').value=ownerOf(p);
  if(!p.demo)$('owner').oninput=()=>{$('confirmOwner').hidden=$('owner').value.trim().toLowerCase()===ownerOf(p).toLowerCase();$('ownerChange').checked=false};
@@ -737,9 +852,9 @@ function usageFlow(start){
  const sections=['接入项目','接收更新','审核发布','全图'];
  const boxes=[[24,160,1232,634],[24,802,1232,676],[24,1486,1232,652],[0,0,1280,2196]];
  const alt=[
-  '本机项目可直接导入。新项目点连接远端仓库，已有项目点远端仓库。选择共享项目或普通 SW 文件夹，核对后再拉取。',
+  '本机项目可直接导入。新项目点连接远端仓库，已有项目点远端仓库。选择共享项目或普通 CAD 文件夹，核对后再拉取。',
   '默认每 30 秒检查一次。可在远端仓库跟随选定路线，也可在 NAS 共享收取分支。遇到新的分叉时暂停自动拉取，请核对路线。',
-  '在新副本合并双方修改，核对 SolidWorks 引用，提交并申请合并。负责人审核后合入主线。驳回生成待办。正式版单独发布后可导出交付包。'
+  '保存或添加项目文件后仅提示待上传。首次上传成功后建立分支。在新副本合并双方修改，核对引用，上传并申请合并。负责人审核后合入主线。驳回生成待办。正式版单独发布后可导出交付包。'
  ];
  modal('使用流程图 · PartTree '+env.appVersion,
   '<div id="usageMap"><div class="row wrap guide-tabs">'+sections.map((name,i)=>btn('flowStep',name,'','small',i)).join('')+
@@ -826,7 +941,7 @@ async function action(a,id){
  case 'githubPush':{
   const p=proj();await rpc('githubSet',{project:p.id,remote:$('githubRemote').value});closeModal();await wait('正在推送 GitHub 分支和标签…',()=>rpc('githubPush',{project:p.id}));toast('GitHub 分支和正式版标签已同步。');break;
  }
- case 'switchWork':modal('切换工作分支','<p class="hint">切换后将检查所选分支的工作目录。其他目录保持原样，主线通过审核更新。</p>'+p.branches.slice(1).filter(b=>!b.tracking).map(b=>{const s=branchWorkStatus(p,b);return `<button data-act="activateWork" data-id="${esc(b.id)}" class="option ${b.id===p.work?'chosen':''}"><div class="grow"><b>${esc(b.name)}　·　${esc(b.head)}</b><small>${esc(b.path||'示例分支')}　·　${s.count} 个本地版本</small><small>${s.stale?'主线已更新':'基于当前主线'}${s.pending?' · 待审核 '+s.pending+' 项':''}${s.autos?' · 待整理 '+s.autos+' 个':''}</small></div>${icon(b.id===p.work?'ok':'right')}</button>`}).join(''),btn('cancel','取消'));break;
+ case 'switchWork':modal('切换工作目录','<p class="hint">未上传的文件仍在各自目录。首次上传后建立分支，主线通过审核更新。</p>'+p.branches.slice(1).filter(b=>!b.tracking).map(b=>{const s=branchWorkStatus(p,b);return `<button data-act="activateWork" data-id="${esc(b.id)}" class="option ${b.id===p.work?'chosen':''}"><div class="grow"><b>${esc(b.name)}　·　${esc(b.head)}${b.draft?' · 未建分支':''}</b><small>${esc(b.path||'示例分支')}　·　${s.count} 个本地版本</small><small>${s.stale?'主线已更新':'基于当前主线'}${s.pending?' · 待审核 '+s.pending+' 项':''}${s.autos?' · 待整理 '+s.autos+' 个':''}</small></div>${icon(b.id===p.work?'ok':'right')}</button>`}).join(''),btn('cancel','取消'));break;
  case 'activateWork':if(!branch(id)||branch(id).tracking||id==='main')throw Error('请选择本机工作分支。');p.work=id;await persist();closeModal();resetView();render();break;
  case 'preset':setSkinFields(presets[id]);break;
  case 'skinIn':{const s=await rpc('skinIn');if(s)setSkinFields(JSON.parse(s));break}
@@ -846,7 +961,8 @@ async function action(a,id){
  case 'moduleOpen':await openModule(id);break;
  case 'folder':await rpc('openDir',{token:branch(id).token});break;
  case 'refresh':await scan(false);if(p.remote)await remoteCheck(p);break;
- case 'commit':await beginCommit();break;
+ case 'workDetails':return showWorkChanges();
+ case 'commit':closeModal();await beginCommit();break;
  case 'sendCommit':case 'onlyCommit':await commitOK(a==='sendCommit');break;
  case 'node':selected=id;graph();break;
  case 'bookmarks':bookmarkOnly=!bookmarkOnly;graph();{const button=document.querySelector('[data-act=bookmarks]');if(button)button.innerHTML=icon('tag')+(bookmarkOnly?'显示全部':'关键节点')}break;
@@ -885,10 +1001,10 @@ async function action(a,id){
  }
  case 'cadLinks':{
   const f=codeFiles[id],peers=cadPeers(codeFiles,f);
-  modal('关联 CAD 文件核对',`<b>${esc(f.p)}</b><p class="hint">以下文件与当前文件使用相同名称主体，可能属于同一零件的装配体或工程图配套文件。请在 SolidWorks 中确认实际引用路径。</p><div class="stack">${peers.map(x=>`<div class="option"><div class="grow"><b>${esc(x.p)}</b><small>${esc(cadKind(x.p)==='drawing'?'工程图':cadKind(x.p)==='assembly'?'装配体':'零件')}</small></div>${fileIcon(x.p)}</div>`).join('')}</div><div class="note">PartTree 保留文件名和引用关系，不会自动改写 SolidWorks 外部引用。</div>`,btn('cancel','完成','','primary'));
+  modal('关联 CAD 文件核对',`<b>${esc(f.p)}</b><p class="hint">以下文件与当前文件使用相同名称主体，可能是配套的模型、工程图或交换文件。请在 SolidWorks 中确认实际引用路径。</p><div class="stack">${peers.map(x=>`<div class="option"><div class="grow"><b>${esc(x.p)}</b><small>${esc(cadLabel(x.p))}</small></div>${fileIcon(x.p)}</div>`).join('')}</div><div class="note">PartTree 保留文件名和引用关系，不会自动改写 SolidWorks 外部引用。</div>`,btn('cancel','完成','','primary'));
   break;
  }
- case 'new':modal('从 '+c.id+' 新建分支',field('分支名称','<input type="text" id="title" maxlength="36" placeholder="例如：上壳方案 B">')+`<p class="hint">${p.demo?'从选定的示例节点分出一条新分支。':'请选择原工作目录以外的位置。软件将在其中新建文件夹，把选中版本取为独立工作副本。'} 创建成功后，自动切换工作分支。</p>`,confirmButtons('newOK',p.demo?'创建分支':'选择存放位置'));break;
+ case 'new':modal('从 '+c.id+(p.demo?' 新建分支':' 新建工作副本'),field(p.demo?'分支名称':'副本名称（上传时可改）','<input type="text" id="title" maxlength="36" placeholder="例如：上壳方案 B">')+`<p class="hint">${p.demo?'从选定的示例节点分出一条新分支。':'请选择原工作目录以外的位置。软件会生成并切换到独立工作副本。上传变更后才会创建 Git 分支。'}</p>`,confirmButtons('newOK',p.demo?'创建分支':'选择存放位置'));break;
  case 'newOK':await newBranch();break;
  case 'apply':addReview(c);await persist();render();toast('已提交审核。');break;
  case 'reject':actionId=id;modal('驳回并生成修改待办',field('驳回理由（必填）','<textarea rows="4" id="title" maxlength="500" placeholder="请说明需要修改的内容"></textarea>')+'<small>将创建关联送审版本的修改待办，保留驳回理由及操作人。</small>',confirmButtons('rejectOK','驳回并创建待办'));break;

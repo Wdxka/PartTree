@@ -42,6 +42,7 @@ namespace PartTree {
         int inflight;
         EventWaitHandle wake;
         RegisteredWaitHandle wait;
+        readonly System.Windows.Forms.Timer localChanges = new System.Windows.Forms.Timer { Interval = 650 };
         readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 30000 };
         readonly System.Windows.Forms.Timer watchdog = new System.Windows.Forms.Timer { Interval = 210000 };
         void TraceTest(string message) {
@@ -157,7 +158,7 @@ namespace PartTree {
                 StopRemotes();
                 if(preview!=null)preview.Dispose();
                 cadMonitor.Dispose();swWorker.Stop();swTimer.Dispose();
-                poll.Dispose(); watchdog.Dispose();
+                localChanges.Dispose();poll.Dispose(); watchdog.Dispose();
                 if (wait != null) wait.Unregister(null);
                 if (wake != null) wake.Dispose();
                 if (tray != null) { tray.Visible=false; tray.Dispose(); }
@@ -243,6 +244,11 @@ namespace PartTree {
                 };
                 if (!Program.Testing) StartTray();
                 poll.Tick += delegate { if(!working && !exiting && !swChecking && !swWorker.Writing) c.PostWebMessageAsJson("{\"tick\":true}"); };
+                localChanges.Tick += delegate {
+                    if(!working&&!exiting&&!swChecking&&!swWorker.Writing&&cadMonitor.Ready)
+                        c.PostWebMessageAsJson("{\"localChanges\":true}");
+                };
+                localChanges.Start();
                 var html = Program.Text("index.html")
                     .Replace("__APP_VERSION__",FeedbackStore.Version)
                     .Replace("/*styles*/",Program.Text("ui.css"))
@@ -412,7 +418,7 @@ namespace PartTree {
             }
             if (cmd=="init") return await Disk(()=>new { state=gitVault.Load(), trashCleaning=trash.Cleaning, user=account.Login, home=root, test=Program.Testing, testPreview=Program.TestPreview,
                 gitVersion=gitVault.Version, legacy=legacy!=null&&File.Exists(Path.Combine(legacy,"projects.json")), nas=nas.Root, nasGeneration=nasGeneration,
-                offline=account.Offline, feedbackRepo=FeedbackStore.Repo, appVersion=FeedbackStore.Version, modules=ModuleStore.List(Program.Home) });
+                offline=account.Offline, feedbackRepo=FeedbackStore.Repo, appVersion=FeedbackStore.Version, cadFormats=Store.CadFormats, modules=ModuleStore.List(Program.Home) });
             if(cmd=="modules") return await Disk(()=>ModuleStore.List(Program.Home));
             if(cmd=="moduleContent") return await Disk(()=>ModuleStore.Read(Program.Home,Str(msg,"module")));
             if(cmd=="previewClear"){await preview.Clear();return true;}
@@ -471,8 +477,6 @@ namespace PartTree {
                 var next=new NasStore(address);
                 changingAddress=true;
                 try { await Task.Run(()=>{
-                    // Flush the cursor while the previous consent boundary is active.
-                    outbox.Reconcile(nas.Root);
                     NasSettings.Save(home,address);
                 }); }
                 finally { changingAddress=false; }
@@ -502,10 +506,13 @@ namespace PartTree {
                     var active=nas;
                     var item=Str(msg,"item");
                     if(cmd=="nasUpload")return await Network(()=>outbox.Send(active,gitVault,item));
-                    if(cmd=="nasRule")return await Task.Run(()=>outbox.SetRule(project,active.Root,Str(msg,"enabled")=="yes"));
+                    if(cmd=="nasRule") {
+                        if(Str(msg,"enabled")!="no")throw new IOException("已停用自动共享，请手动上传变更。");
+                        return await Task.Run(()=>outbox.RemoveLegacyRule(project));
+                    }
                     if(cmd=="nasEnqueue")return await Task.Run(()=>outbox.Enqueue(active.Root,project,version,key,Str(msg,"oid")));
                     if(cmd=="nasCancel")return await Task.Run(()=>outbox.Remove(item));
-                    return await Task.Run(()=>outbox.Reconcile(active.Root));
+                    return await Task.Run(()=>outbox.Snapshot());
                 } finally {queueBusy=false;}
             }
             if(cmd=="nasAdopt"||cmd=="nasTake") {
@@ -559,7 +566,7 @@ namespace PartTree {
                 SwScope scope=null;
                 var result=await Disk(()=>{
                     scope=SwScope.Read(value);
-                    return gitVault.Save(value);
+                    return gitVault.Save(value,true);
                 });
                 if(protection!=null&&protection.ContextChanged(scope))SwChanged(true);
                 cadMonitor.CheckScope(scope);
@@ -583,6 +590,10 @@ namespace PartTree {
                     File.Copy(Path.Combine(dir,"part.sldprt"),Path.Combine(path,"压板.SLDPRT"));
                     File.Copy(Path.Combine(dir,"assembly.sldasm"),Path.Combine(path,"机械爪.SLDASM"));
                     File.Copy(Path.Combine(dir,"sheets.slddrw"),Path.Combine(path,"教学图纸.SLDDRW"));
+                } else if(Program.Testing&&Str(msg,"fixture")=="exchange") {
+                    path=Path.Combine(Program.Home,"交换文件测试");
+                    Directory.CreateDirectory(Path.Combine(path,"导出"));
+                    File.WriteAllText(Path.Combine(path,"上壳.SLDPRT"),"first");
                 } else if(Program.Testing&&Str(msg,"fixture")=="sync") {
                     path=Path.Combine(Program.Home,"两机测试","手持终端");
                     Directory.CreateDirectory(Path.Combine(path,"零件"));
@@ -606,9 +617,30 @@ namespace PartTree {
                 var full = store.LocalFolder(path);
                 return new { token=store.Register(full), path=full, name=Path.GetFileName(full) };
             }
-            if (cmd=="capture") {
+            if (cmd=="inspect") {
                 bool background=Str(msg,"background")=="yes";
-                return await Disk(()=>background?cadMonitor.Poll(store,token,key):store.Capture(token,key));
+                return await Disk(()=>background?cadMonitor.Poll(store,token,key):cadMonitor.Recheck(store,token,key));
+            }
+            if (cmd=="capture"&&key=="")return await Disk(()=>store.Capture(token,key));
+            if (cmd=="uploadWork") {
+                var value=Str(msg,"value");
+                var destination=Str(msg,"destination");
+                if(destination!="local"&&destination!="nas")throw new IOException("请选择上传目标。");
+                var target=destination=="nas"?nas:null;
+                if(target!=null){
+                    CheckNasGeneration(msg);
+                    if(!msg.ContainsKey("generation")||target.Root==""||Str(msg,"address")!=target.Root)
+                        throw new IOException("请重新确认 NAS 地址。");
+                    if(queueBusy||changingAddress||networkBusy)throw new IOException("正在处理 NAS 操作，请稍后上传。");
+                    queueBusy=true;
+                }
+                try {
+                    var result=await Disk(()=>gitVault.Upload(value,project,version,token,key,target==null?null:(GitVault.Publisher)target.PublishPrepared));
+                    var scope=SwScope.Read(value);
+                    if(protection!=null&&protection.ContextChanged(scope))SwChanged(true);
+                    cadMonitor.CheckScope(scope);
+                    return result;
+                } finally {if(target!=null)queueBusy=false;}
             }
             if (cmd=="files") return await Disk(() => gitVault.Files(project,version,key));
             if (cmd=="delivery") {
@@ -655,6 +687,33 @@ namespace PartTree {
                 }
             }
             if (Program.Testing) {
+                if(cmd=="exchangeFixture") {
+                    var dir=store.Folder(token);
+                    if(dir!=Path.Combine(Program.Home,"交换文件测试"))throw new IOException("隔离目录不一致。");
+                    var step=Path.Combine(dir,@"导出\上壳.StEp");
+                    var stp=Path.Combine(dir,@"导出\支架.STP");
+                    var pdf=Path.Combine(dir,"装配要求.pdf");
+                    var kind=Str(msg,"step");
+                    if(kind=="add")File.WriteAllText(step,"ISO-10303-21;A");
+                    else if(kind=="edit") {
+                        var stamp=File.GetLastWriteTimeUtc(step);
+                        File.WriteAllText(step,"ISO-10303-21;B");
+                        File.SetLastWriteTimeUtc(step,stamp);
+                    } else if(kind=="remove")File.Move(step,step+".bak");
+                    else if(kind=="restore")File.Move(step+".bak",step);
+                    else if(kind=="files"){
+                        File.WriteAllText(stp,"ISO-10303-21;C");
+                        File.WriteAllText(pdf,"PDF document");
+                        File.WriteAllText(Path.Combine(dir,"BOM.xlsx"),"BOM");
+                        File.WriteAllText(Path.Combine(dir,"~$BOM.xlsx"),"lock");
+                        File.WriteAllText(Path.Combine(dir,"尺寸.自定义"),"margin=1");
+                    } else if(kind=="rename")File.Move(pdf,Path.Combine(dir,"图纸.pdf"));
+                    else if(kind!="stats")throw new IOException();
+                    return new { objects=Directory.GetFiles(Path.Combine(root,"objects"),"*",SearchOption.AllDirectories).Length,
+                        manifests=Directory.GetFiles(Path.Combine(root,"manifests"),"*.json").Length,
+                        stages=Directory.GetDirectories(root,"upload-*").Length,
+                        git=Directory.GetFiles(Path.Combine(root,"repos"),"*",SearchOption.AllDirectories).Length };
+                }
                 if(cmd=="nasOffline" || cmd=="nasOnline") {
                     var isolated=Path.Combine(Program.Home,"shared-test");
                     var offline=isolated+"-unavailable";

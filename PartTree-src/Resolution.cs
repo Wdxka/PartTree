@@ -41,8 +41,8 @@ namespace PartTree {
                 throw new IOException("请选择一个已收取的只读版本。");
             var diff=git.ComparePair(project,main,version);
             if(diff.ancestor==version)throw new IOException("当前工作分支已包含这个版本，无需再次合并。");
-            if(store.Snapshot(token)!=p.commits.Single(c=>c.id==main).key)
-                throw new IOException("工作目录还有未记录的修改。请先保存图纸并在版本历史中刷新或提交，再合并。");
+            if(!store.Matches(token,p.commits.Single(c=>c.id==main).key))
+                throw new IOException("工作目录还有未记录的修改。请先在版本历史中上传变更，再合并。");
             return diff;
         }
         public static object Create(Store store,GitVault git,string project,string version,string main,string ancestor,

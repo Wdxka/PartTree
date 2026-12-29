@@ -30,7 +30,7 @@ namespace PartTree {
             Deny(()=>PreviewService.Authorize("{\"swPreview\":false}",null),"disabled by this user");
             Deny(()=>PreviewService.Authorize(settings,"other"),"different project");
             Deny(()=>PreviewService.Authorize("{\"current\":\"p\",\"removedProjects\":[\"p\"]}","p"),"removed project");
-            foreach(var name in new[]{@"..\bad.sldasm","a.txt","~$lock.sldprt","x.slddrw.exe",".hidden.SLDPRT","x.sldasm:extra.SLDPRT"})
+            foreach(var name in new[]{@"..\bad.sldasm","a.txt","x.step","x.stp","~$lock.sldprt","x.slddrw.exe",".hidden.SLDPRT","x.sldasm:extra.SLDPRT"})
                 Deny(()=>PreviewService.CheckName(name),"reject "+name);
             foreach(var name in new[]{"上壳.SLDPRT","gear.SldAsm","平面图.slddrw"})PreviewService.CheckName(name);
             var data=Enumerable.Range(0,310000).Select(i=>(byte)(i%193)).ToArray();

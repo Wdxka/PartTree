@@ -10,7 +10,7 @@ const remoteTrack=p=>p.branches.find(b=>b.tracking&&b.id===p.remote?.tracking);
 const remoteBase=p=>p.commits.find(c=>c.id===(remoteTrack(p)?.head||p.branches.find(b=>b.id===p.work)?.head));
 const remoteValid=(p,r)=>!!env&&!!db&&db.projects.includes(p)&&!projectRemoved(p.id)&&p.remote===r;
 const remotePending=p=>p.remote&&!!remoteView(p).result?.changed;
-const remoteName=s=>s.kind==='share'?'PartTree 共享项目':'普通 SW 文件夹';
+const remoteName=s=>s.kind==='share'?'PartTree 共享项目':'普通 CAD 文件夹';
 const remoteAutoText='自动拉取到只读分支';
 const remoteStamp=t=>t&&!isNaN(Date.parse(t))?fmt(t):'';
 function resetRemotes(){
@@ -117,12 +117,12 @@ function remoteLocationMarkup(d,share){
  const v=d.location;
  const entry=`<div class="source-path">
  <div class="row between wrap"><label for="remoteRoot"><b>${share?'NAS 共享根目录':'NAS 工程文件夹'}</b></label>
- <div class="row wrap">${env.nas?btn('remoteHome','返回已设 NAS','nas','link small'):''}${btn('remotePickCad','选 SW 文件定位','search','small')}${btn('remotePick','浏览文件夹','file','small source-browse')}</div></div>
+ <div class="row wrap">${env.nas?btn('remoteHome','返回已设 NAS','nas','link small'):''}${btn('remotePickCad','选 CAD 文件定位','search','small')}${btn('remotePick','浏览文件夹','file','small source-browse')}</div></div>
  <div class="row"><textarea class="grow" id="remoteRoot" rows="1" autocomplete="off" spellcheck="false" maxlength="1024" placeholder="粘贴共享路径或映射盘路径，按 Enter 查看" title="${esc(d.root)}">${esc(d.root)}</textarea>${btn('remoteInspect','查看目录','eye')}</div>`;
- const tip=share?'选包含 PartTree-v1 的上级目录。普通工程可直接选 SW 文件定位。':'选工程根目录，或用总装文件定位。拉取范围包括整个目录及子目录。';
+ const tip=share?'选包含 PartTree-v1 的上级目录。普通工程可直接选 CAD 文件定位。':'选工程根目录，或用 STEP、总装等文件定位。拉取范围包括整个目录及子目录。';
  if(!v)return entry+`<small id="remotePathTip">${tip}</small></div>`;
- const count=v.assemblies+v.parts+v.drawings;
- const change=share&&!v.shared?btn('remoteKind','改用普通 SW 文件夹','right','link small','folder'):
+ const count=v.assemblies+v.parts+v.drawings+v.exchange+v.other;
+ const change=share&&!v.shared?btn('remoteKind','改用普通 CAD 文件夹','right','link small','folder'):
   !share&&v.shared?btn('remoteKind','改用共享项目','right','link small','share'):'';
  const row=(v.sample?`<div class="row source-example">${fileIcon(v.sample)}<span class="ell" title="${esc(v.sample)}">${esc(v.sample)}</span><small>${v.selected?'定位文件':'本层文件'}</small></div>`:'');
  const status=share?(v.shared?'已识别 PartTree 共享目录':'此层未找到 PartTree-v1'):(v.selected?'已定位到文件夹':'已选择工程目录');
@@ -132,14 +132,14 @@ function remoteLocationMarkup(d,share){
    ${v.parent?btn('remoteUp','上一级','up','link small'):''}
   </div>
   ${v.adjusted?'<small>已返回 PartTree-v1 的上级目录。</small>':''}
-  ${count||!share?`<div class="row wrap source-counts"><span>本层${v.truncated?'前 500 项':''}</span>${tag('装配体 '+v.assemblies,'good')+tag('零件 '+v.parts)+tag('工程图 '+v.drawings,'amber')}<span>子文件夹 ${v.folders}${v.truncated?' 以上':''}</span></div>`:''}
+  ${count||!share?`<div class="row wrap source-counts"><span>本层${v.truncated?'前 500 项':''}</span>${tag('装配体 '+v.assemblies,'good')+tag('零件 '+v.parts)+tag('工程图 '+v.drawings,'amber')+(v.exchange?tag('交换文件 '+v.exchange):'')+(v.other?tag('配套文件 '+v.other,'gray'):'')}<span>子文件夹 ${v.folders}${v.truncated?' 以上':''}</span></div>`:''}
   ${row}
   ${v.children.length?`<div class="row source-children" id="sourceChildren">
    ${v.children.slice(0,3).map((name,i)=>`<button type="button" class="source-child small" data-act="remoteDown" data-id="${i}" title="${esc(name)}">${icon('file')}<span class="ell">${esc(name)}</span></button>`).join('')}
    ${v.children.length>3?btn('remoteMore','更多目录','down','small link'):''}
   </div>`:''}
   ${v.truncated?'<small>预览仅列出前 500 项，可用「浏览文件夹」查找其余内容。</small>':''}
-  <div class="row wrap between"><small class="grow">${share?(v.shared?(d.list?'请核对下方的项目名、分支和版本。':'点「读取共享项目」选择项目与分支。'):'可进入子文件夹或切换来源。'):'将对比整个文件夹及其子目录。请确认工程引用都在范围内。'}</small>${change}</div>
+  <div class="row wrap between"><small class="grow">${share?(v.shared?(d.list?'请核对下方的项目名、分支和版本。':'点「读取共享项目」选择项目与分支。'):'可进入子文件夹或切换来源。'):'将对比本目录及子目录中的 CAD、表格、文档和其他普通文件。请先核对范围。'}</small>${change}</div>
  </div>`;
  return entry+summary+`<small hidden id="remotePathTip">${tip}</small></div>`
 }
@@ -193,24 +193,25 @@ function remoteMoreFolders(){
  find.oninput=fill;fill();find.focus()
 }
 function remotePathShortcut(){
- return /(?:\.sld(?:asm|prt|drw)|[\\/]PartTree-v1)[\\/]?["\s]*$/i.test($('remoteRoot').value)
+ const value=$('remoteRoot').value.trim().replace(/["\s\\/]+$/,'');
+ return !!cadFormat(value)||/[\\/]PartTree-v1$/i.test(value)
 }
 function remoteWizard(d){
  const share=d.kind==='share',rows=d.list?.rows||[];
  let choose=rows.findIndex(x=>x.id===d.anchor);
  if(choose<0)choose=rows.findIndex(x=>x.record.projectId===d.sourceId&&x.record.branch===d.branch);
- const list=share&&d.list?`<div class="remote-list">${rows.length?field('共享项目与分支 · '+rows.length+' 项',`<select id="remoteBranch">${rows.map(({id,record:r},i)=>`<option value="${i}" ${i===choose?'selected':''}>${esc([d.list.forks?.[id]?'分叉 · '+r.project:r.project,r.branch,r.version,r.author,r.oid.slice(0,9)].join('  ·  '))}</option>`).join('')}</select>`)+'<div id="remoteRoute"></div>':'<p class="hint">未找到共享版本。请选择含 PartTree-v1 的上级目录，或切换到普通 SW 文件夹。</p>'}${d.list.rejected?'<small>已跳过 '+d.list.rejected+' 条异常记录。</small>':''}</div>`:'';
+ const list=share&&d.list?`<div class="remote-list">${rows.length?field('共享项目与分支 · '+rows.length+' 项',`<select id="remoteBranch">${rows.map(({id,record:r},i)=>`<option value="${i}" ${i===choose?'selected':''}>${esc([d.list.forks?.[id]?'分叉 · '+r.project:r.project,r.branch,r.version,r.author,r.oid.slice(0,9)].join('  ·  '))}</option>`).join('')}</select>`)+'<div id="remoteRoute"></div>':'<p class="hint">未找到共享版本。请选择含 PartTree-v1 的上级目录，或切换到普通 CAD 文件夹。</p>'}${d.list.rejected?'<small>已跳过 '+d.list.rejected+' 条异常记录。</small>':''}</div>`:'';
  const needsList=share&&!d.list?.rows?.length;
  modal(d.p?(d.r?'更改远端来源':'绑定当前项目'):'连接远端仓库',remoteFrame(`
   ${d.p?'<div class="row">'+tag(d.p.name,'','box')+'<small>与本机 '+esc(remoteBase(d.p).id)+' 对比</small></div>':''}
-  <div class="remote-kinds">${remoteKindTab('share',d.kind,'PartTree 共享项目','已有 PartTree-v1 共享库')}${remoteKindTab('folder',d.kind,'普通 SW 文件夹','直接存放装配体、零件和工程图')}</div>
+  <div class="remote-kinds">${remoteKindTab('share',d.kind,'PartTree 共享项目','已有 PartTree-v1 共享库')}${remoteKindTab('folder',d.kind,'普通 CAD 文件夹','SW、STEP 和配套文件')}</div>
   ${remoteLocationMarkup(d,share)}
   ${list}
   <div class="remote-gh"><div class="row">${icon('tree')}<b>GitHub 版本清单</b>${tag('可选','gray')}<div class="grow"></div>${btn('remoteBranches','读取分支','refresh','link small')}</div>
   <div class="remote-fields">${field('CAD 项目仓库',`<input id="remoteRepo" spellcheck="false" placeholder="账号/仓库名 或 GitHub 地址" value="${esc(d.repo)}">`)}
   ${field('分支',`<input id="remoteGitBranch" spellcheck="false" placeholder="main" value="${esc(d.gitBranch||'main')}">`)}</div>
   <div id="remoteChoices" hidden></div>
-  <small>读取该分支的 version.json 和 manifest.json，CAD 文件从 NAS 拉取。留空时仅对比 NAS。</small></div>
+  <small>读取该分支的 version.json 和 manifest.json，项目文件从 NAS 拉取。留空时仅对比 NAS。</small></div>
   <p class="hint">${icon('eye')} 仅查看来源，确认后才下载到本机。不会修改 NAS 或原有上传设置。</p>
  `),btn('cancel','取消')+(share&&d.list?.rows?.length?btn('remoteBrowse','重新读取','refresh'):'')+btn(needsList?'remoteBrowse':'remoteCompare',needsList?'读取共享项目':'拉取对比',needsList?'nas':'refresh','primary'));
  showRemoteBranches(d);
@@ -467,7 +468,7 @@ async function remoteConfirm(){
   if(!p){
    const first={...data.snapshot,...remoteIdentity(data),id:'R01',title:'远端初始版本 · '+data.info.version,user:env.user,time:stamp,b:'main',parents:[],remoteSource:remoteOrigin(data)};
    project={id:uid(),shareId:data.source.kind==='share'?data.source.sourceId:undefined,collabId:stableCollabId(name),name,auto:true,remoteClone:true,demo:false,owner:env.user,codePattern:'',work:'a',codes:[],
-    branches:[{id:'main',name:'主线',head:'R01'},{id:'a',name:'个人设计',head:'R01',base:'R01',path:payload.path,token:payload.token}],
+    branches:[{id:'main',name:'主线',head:'R01'},{id:'a',name:'个人设计',draft:true,head:'R01',base:'R01',path:payload.path,token:payload.token}],
     commits:[first],reviews:[],releases:[]};
    codeChanges(project,first.changes);tracking=remoteNewBranch(project,first);
    db.projects.push(project);db.current=project.id

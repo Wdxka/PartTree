@@ -62,7 +62,7 @@ namespace PartTree {
             switch(purpose) {
                 case Purpose.Shared:return "选择 PartTree 共享根目录（包含 PartTree-v1 的文件夹）";
                 case Purpose.Project:return "选择完整的 SolidWorks 工程文件夹";
-                case Purpose.Cad:return "选取装配体、零件或工程图，定位所在文件夹";
+                case Purpose.Cad:return "选取 SolidWorks、STEP 等 CAD 文件，定位所在文件夹";
                 case Purpose.Upload:return "选择团队的 NAS 共享根目录";
                 case Purpose.Local:return "选择本机 SolidWorks 工程文件夹";
                 case Purpose.Delivery:return "选择交付包的保存位置（工作目录以外）";
@@ -104,7 +104,12 @@ namespace PartTree {
                 dialog.SetOptions(cad?(flags|FileExists)&~Folders:(flags|Folders)&~FileExists);
                 if(cad) {
                     var types=new[]{
-                        new Filter("SolidWorks 文件","*.sldasm;*.sldprt;*.slddrw"),
+                        new Filter("支持的 CAD 文件",Store.CadPatterns()),
+                        new Filter("STEP (*.step, *.stp 等)",Store.CadPatterns("STEP")),
+                        new Filter("IGES / Parasolid / ACIS / JT",Store.CadPatterns("IGES","Parasolid","ACIS","JT")),
+                        new Filter("STL / 3MF",Store.CadPatterns("STL","3MF")),
+                        new Filter("DXF / DWG",Store.CadPatterns("DXF","DWG")),
+                        new Filter("SolidWorks 文件",Store.CadPatterns("ASM","PRT","DRW")),
                         new Filter("装配体 (*.SLDASM)","*.sldasm"),
                         new Filter("零件 (*.SLDPRT)","*.sldprt"),
                         new Filter("工程图 (*.SLDDRW)","*.slddrw")
@@ -125,7 +130,7 @@ namespace PartTree {
                 dialog.GetResult(out item);
                 string path;item.GetDisplayName(FileSystemPath,out path);
                 if(String.IsNullOrWhiteSpace(path))throw new IOException("请选择可访问的磁盘或共享文件夹。");
-                if(purpose==Purpose.Cad&&!Store.Cad(path))throw new IOException("请选择正常保存的 SW 装配体、零件或工程图。");
+                if(purpose==Purpose.Cad&&!Store.Cad(path))throw new IOException("请选择已保存的 SolidWorks、STEP、IGES 等 CAD 文件。");
                 return path;
             } finally {if(item!=null)Marshal.ReleaseComObject(item);}
         }

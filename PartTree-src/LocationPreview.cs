@@ -11,7 +11,7 @@ namespace PartTree {
         internal const int Limit=500;
         public string root,name,parent,selected,sample;
         public bool shared,adjusted,truncated;
-        public int parts,assemblies,drawings,folders;
+        public int parts,assemblies,drawings,exchange,other,folders;
         public string[] children;
 
         static bool IsFolder(FileAttributes flags) {
@@ -42,9 +42,9 @@ namespace PartTree {
                 if(!(e is IOException||e is UnauthorizedAccessException))throw;
                 throw new IOException("找不到该位置或没有读取权限，请核对路径和共享盘连接。");
             }
-            if(!Available(flags))throw new IOException("请选择可用的普通目录或已保存的 SW 文件。");
+            if(!Available(flags))throw new IOException("请选择可用的普通目录或已保存的 CAD 文件。");
             if(!IsFolder(flags)){
-                if(!Store.Cad(path))throw new IOException("请选 SW 装配体、零件、工程图或工程文件夹。");
+                if(!Store.Cad(path))throw new IOException("请选择 SolidWorks、STEP、IGES 等 CAD 文件或工程文件夹。");
                 view.selected=Path.GetFileName(path);
                 path=NasSettings.Normalize(Path.GetDirectoryName(path));
                 store.CheckSource(path,null);
@@ -52,7 +52,7 @@ namespace PartTree {
             }
             view.root=path;view.name=NasSettings.Name(path);view.parent=Parent(path);
             var rows=new List<string>();
-            string firstAssembly=null,firstPart=null,firstDrawing=null;
+            string firstAssembly=null,firstPart=null,firstDrawing=null,firstExchange=null,firstOther=null;
             int seen=0;
             foreach(var item in new DirectoryInfo(path).EnumerateFileSystemInfos()) {
                 stop.ThrowIfCancellationRequested();
@@ -60,14 +60,15 @@ namespace PartTree {
                 if(!Available(item.Attributes))continue;
                 if(item is DirectoryInfo){
                     if(item.Name.Equals("PartTree-v1",StringComparison.OrdinalIgnoreCase)){view.shared=true;continue;}
-                    if(item.Name.Equals(".git",StringComparison.OrdinalIgnoreCase)||item.Name.EndsWith(".partial",StringComparison.OrdinalIgnoreCase))continue;
-                    if((item.Attributes&(FileAttributes.Hidden|FileAttributes.System))!=0)continue;
+                    if(!Store.Include(item))continue;
                     rows.Add(item.Name);
-                } else if(Store.Cad(item.Name)){
+                } else if(Store.Include(item)){
+                    if(!Store.Cad(item.Name)){ view.other++;if(firstOther==null)firstOther=item.Name;continue; }
                     switch(item.Extension.ToLowerInvariant()){
                         case ".sldasm":view.assemblies++;if(firstAssembly==null)firstAssembly=item.Name;break;
                         case ".sldprt":view.parts++;if(firstPart==null)firstPart=item.Name;break;
                         case ".slddrw":view.drawings++;if(firstDrawing==null)firstDrawing=item.Name;break;
+                        default:view.exchange++;if(firstExchange==null)firstExchange=item.Name;break;
                     }
                 }
             }
@@ -75,7 +76,7 @@ namespace PartTree {
                 var partTree=new DirectoryInfo(Path.Combine(path,"PartTree-v1"));
                 view.shared=partTree.Exists&&Available(partTree.Attributes);
             }
-            view.sample=view.selected??firstAssembly??firstPart??firstDrawing;
+            view.sample=view.selected??firstAssembly??firstPart??firstDrawing??firstExchange??firstOther;
             view.folders=rows.Count;
             view.children=rows.OrderBy(n=>n,StringComparer.CurrentCultureIgnoreCase).ToArray();
             return view;

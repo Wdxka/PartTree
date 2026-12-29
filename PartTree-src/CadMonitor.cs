@@ -1,15 +1,16 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Diagnostics;
 using System.Collections.Generic;
 
 namespace PartTree {
-    // Only automatic checks use this cache. Manual checks, commits and exports
-    // keep the full content checks. Never keep a watcher per part or per branch.
+    // Automatic checks reuse hashes in memory. No pending file is copied to
+    // the archive. Keep just one watcher for the active working directory.
     sealed class CadMonitor : IDisposable {
         sealed class Cached {
             internal string hash,stamp;
-            internal long size,objectStamp;
+            internal long size;
         }
         readonly object sync=new object();
         readonly Stopwatch time=Stopwatch.StartNew();
@@ -17,6 +18,7 @@ namespace PartTree {
         FileSystemWatcher watcher;
         Store owner;
         string token,baseline;
+        object lastResult;
         bool lost;
         long revision,changed=-3000,verified;
         Dictionary<string,Cached> cache;
@@ -29,6 +31,9 @@ namespace PartTree {
             if(context==null || !context.automatic || context.token!=token)Dispose();
         }
         internal long Events { get {lock(sync)return revision;} }
+        internal bool Ready {
+            get { lock(sync) return watcher!=null&&(lost||revision!=0)&&time.ElapsedMilliseconds-changed>=QuietMs; }
+        }
         internal void Invalidate() {
             lock(sync){lost=true;++revision;}
         }
@@ -41,9 +46,9 @@ namespace PartTree {
                 foreach(var path in new[]{name,previous}) {
                     if(String.IsNullOrEmpty(path))continue;
                     string file=Path.GetFileName(path);
-                    if(file.StartsWith("~$") && Store.Cad("x"+file))continue;
+                    if(file.StartsWith("~$")||path.Split('\\').Any(part=>!Store.ProjectFolder(part)))continue;
                     any=true;
-                    if(Store.Cad(path))dirty.Add(path);
+                    if(Store.ProjectFile(path))dirty.Add(path);
                 }
                 if(!any)return;
                 if(dirty.Count>4096)lost=true;
@@ -56,7 +61,10 @@ namespace PartTree {
                 IncludeSubdirectories=true,InternalBufferSize=32768,
                 NotifyFilter=NotifyFilters.FileName|NotifyFilters.DirectoryName|NotifyFilters.LastWrite|NotifyFilters.Size|NotifyFilters.CreationTime|NotifyFilters.Attributes
             };
-            w.Changed+=(s,e)=>{if(Store.Cad(e.Name))Mark(s,e.Name);};
+            // NTFS can emit a late parent-directory LastWrite when its last
+            // enumeration handle closes. It must not invalidate the file pass
+            // itself. Directory creates, removals and renames are separate.
+            w.Changed+=(s,e)=>{if(Store.ProjectFile(e.Name)&&!Directory.Exists(e.FullPath))Mark(s,e.Name);};
             w.Created+=(s,e)=>Mark(s,e.Name);
             w.Deleted+=(s,e)=>Mark(s,e.Name);
             w.Renamed+=(s,e)=>Mark(s,e.Name,e.OldName);
@@ -65,15 +73,23 @@ namespace PartTree {
             try { w.EnableRaisingEvents=true; }
             catch {Dispose();throw;}
         }
-        internal object Poll(Store store,string key,string previous) {
+        internal object Recheck(Store store,string key,string previous) {
+            // A full manual check also replaces the watcher's cached answer.
+            // Otherwise a missed notification could hide a just-discovered
+            // edit again on the next timer tick.
+            bool active;
+            lock(sync)active=watcher!=null&&owner==store&&token==key;
+            return active?Poll(store,key,previous,true):store.Inspect(key,previous);
+        }
+        internal object Poll(Store store,string key,string previous,bool full=false) {
             string folder=store.Folder(key);
             bool attach;
             lock(sync)attach=watcher==null||owner!=store||key!=token||watcher.Path!=folder||lost;
             if(attach) {
                 try {Attach(store,key,folder);}
-                catch(IOException){return store.Capture(key,previous);}
-                catch(UnauthorizedAccessException){return store.Capture(key,previous);}
-                catch(System.ComponentModel.Win32Exception){return store.Capture(key,previous);}
+                catch(IOException){return store.Inspect(key,previous);}
+                catch(UnauthorizedAccessException){return store.Inspect(key,previous);}
+                catch(System.ComponentModel.Win32Exception){return store.Inspect(key,previous);}
             }
             long start;
             bool audit;
@@ -81,38 +97,40 @@ namespace PartTree {
             Dictionary<string,Cached> existing;
             lock(sync) {
                 long now=time.ElapsedMilliseconds;
-                if(now-changed<QuietMs)return new {deferred=true};
+                if(!full&&now-changed<QuietMs)return new {deferred=true};
                 start=revision;
-                audit=lost||cache==null||baseline!=previous;
-                if(!audit&&revision==0&&now-verified<AuditMs)return new {key=previous,unchanged=true};
+                audit=full||lost||cache==null;
+                if(!audit&&baseline==previous&&revision==0&&now-verified<AuditMs)return lastResult;
                 modified=new HashSet<string>(dirty,StringComparer.OrdinalIgnoreCase);
                 existing=cache;
             }
             var next=new Dictionary<string,Cached>(StringComparer.Ordinal);
-            string actual=store.Snapshot(key,entry=>{
+            object result=store.Inspect(key,previous,entry=>{
                 Cached known;
                 if(audit||modified.Contains(entry.p)||!existing.TryGetValue(entry.p,out known)||
                     known.stamp!=entry.h||known.size!=entry.size)return null;
-                var obj=new FileInfo(store.ObjectPath(known.hash));
-                if(!obj.Exists||obj.Length!=entry.size||obj.LastWriteTimeUtc.Ticks!=known.objectStamp)return null;
                 next[entry.p]=known;return known.hash;
             },(entry,hash)=>{
                 if(!next.ContainsKey(entry.p))
-                    next[entry.p]=new Cached {size=entry.size,stamp=entry.h,hash=hash,objectStamp=File.GetLastWriteTimeUtc(store.ObjectPath(hash)).Ticks};
+                    next[entry.p]=new Cached {size=entry.size,stamp=entry.h,hash=hash};
             });
             lock(sync) {
-                if(lost||revision!=start||owner!=store||key!=token)return new {deferred=true};
-                cache=next;baseline=actual;
+                if(lost||revision!=start||owner!=store||key!=token){
+                    // Manual checks have already compared pre/post metadata.
+                    // Keep the watcher dirty for a stable follow-up.
+                    if(full)return result;
+                    return new {deferred=true};
+                }
+                cache=next;baseline=previous;lastResult=result;
                 verified=time.ElapsedMilliseconds;
                 dirty.Clear();revision=0;
             }
-            if(actual==previous)return new {key=previous,unchanged=true};
-            return store.Changes(previous,actual);
+            return result;
         }
         public void Dispose() {
             FileSystemWatcher w;
             lock(sync) {
-                w=watcher;watcher=null;owner=null;token=baseline=null;cache=null;
+                w=watcher;watcher=null;owner=null;token=baseline=null;cache=null;lastResult=null;
                 dirty.Clear();lost=false;revision=0;
             }
             if(w!=null)w.Dispose();

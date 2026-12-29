@@ -34,7 +34,7 @@ namespace PartTree {
             public void Save() {
                 ids=git.Save(Json(new GitVault.State{projects=new[]{project}}))[project.id];
             }
-            public Client(string user,string projectId="unit",string initial="start",Action<string> populate=null) {
+            public Client(string user,string projectId="unit",string initial="start",Action<string> populate=null,bool draft=false) {
                 login=user;
                 var home=Folder(user+"-vault");
                 store=new Store(home);git=new GitVault(home,store);
@@ -46,7 +46,7 @@ namespace PartTree {
                 var first=new GitVault.Commit{id="R01",time="2026-05-08T01:00:00Z",title="初版",b="main",user="lead",parents=new string[0],key=store.Snapshot(token)};
                 project=new GitVault.Project{id=projectId,owner="lead",name="同名项目",work="design",
                     branches=new[]{new GitVault.Branch{id="main",head="R01",name="主线"},
-                         new GitVault.Branch{id="design",head="R01",name="个人设计",token=token}},
+                         new GitVault.Branch{id="design",head="R01",name="个人设计",token=token,draft=draft}},
                     commits=new[]{first},releases=new GitVault.Release[0],reviews=new GitVault.Review[0]};
                 Save();git.GitHubUser=login;
             }
@@ -197,6 +197,73 @@ namespace PartTree {
             foreach(var repo in new[]{a.git,b.git})run.Run(repo.DirectoryOf("unit"),"fsck --full --strict");
             Check(true,"both bare repositories pass git fsck");
         }
+        static void ManualUpload(string tutorial=null) {
+            bool real=tutorial!=null;
+            string user=real?"tutorial-files":"project-files";
+            var share=new NasStore(Folder(user+"-share"));
+            var client=new Client(user,draft:true,populate:path=>{
+                if(real)File.Copy(Path.Combine(tutorial,"part.sldprt"),Path.Combine(path,"基准.SLDPRT"));
+                else File.WriteAllText(Path.Combine(path,"装配.SLDASM"),"assembly");
+            });
+            var git=client.git;
+            var store=client.store;
+            var project=client.project;
+            var repo=git.DirectoryOf(project.id);
+            var run=new GitRunner();
+            Func<string> inventory=()=>run.Run(repo,"cat-file --batch-all-objects --batch-check");
+            var objectsBefore=inventory();
+            var untouched=git.Load();
+            Check(run.Run(repo,"for-each-ref --format=%(refname)")=="refs/heads/main","no working ref before upload");
+            if(real) {
+                foreach(var file in new[]{"gasket.igs","housing.x_b","base.dwg","rainbow.dxf"})
+                    File.Copy(Path.Combine(tutorial,file),Path.Combine(client.folder,file));
+            } else {
+                File.WriteAllText(Path.Combine(client.folder,"外壳.step"),"ISO-10303-21;A");
+                File.WriteAllText(Path.Combine(client.folder,"BOM.xlsx"),"B01");
+                File.WriteAllText(Path.Combine(client.folder,"说明.pdf"),"drawing notes");
+                File.WriteAllText(Path.Combine(client.folder,"other.custom"),"etc");
+            }
+            var preview=Store.Json().Deserialize<Dictionary<string,object>>(Json(store.Inspect(client.token,client.Last.key)));
+            string key=(string)preview["key"];
+            Check(Convert.ToInt32(preview["count"])==5&&inventory()==objectsBefore&&git.Load()==untouched,"inspection leaves Git and project index untouched");
+            var commit=new GitVault.Commit{id="S01",b="design",key=key,@base="R01",parents=new[]{"R01"},title="工程交付",time="2026-12-01T00:00:00Z",user=user};
+            project.commits=project.commits.Concat(new[]{commit}).ToArray();
+            var branch=project.branches[1];branch.draft=false;branch.head=commit.id;
+            Func<string> state=()=>Json(new {projects=new[]{project},current=project.id});
+            Reject(()=>git.Save(state(),true),"settings save cannot create the first branch");
+            Reject(()=>git.Upload(state(),project.id,commit.id,client.token,client.project.commits[0].key,null),"upload key must match the reviewed files");
+            Reject(()=>git.Upload(state(),project.id,commit.id,"other",key,null),"upload token cannot be swapped");
+            commit.auto=true;
+            Reject(()=>git.Upload(state(),project.id,commit.id,client.token,key,null),"automatic commit refused by native upload");
+            commit.auto=false;
+            var original=Path.Combine(client.folder,real?"gasket.igs":"外壳.step");
+            var stamp=File.GetLastWriteTimeUtc(original);
+            var bytes=File.ReadAllBytes(original);
+            var changed=(byte[])bytes.Clone();changed[0]^=1;
+            File.WriteAllBytes(original,changed);File.SetLastWriteTimeUtc(original,stamp);
+            Reject(()=>git.Upload(state(),project.id,commit.id,client.token,key,null),"new same-size change after a preview blocks the upload");
+            File.WriteAllBytes(original,bytes);
+            Reject(()=>git.Upload(state(),project.id,commit.id,client.token,key,(content,p,c,ids,files)=>{
+                Check(git.Load()==untouched&&inventory()==objectsBefore,"live Git remains unchanged during transfer");
+                throw new IOException("simulated NAS disk full");
+            }),"interrupt after staging but before branch publication");
+            Check(git.Load()==untouched&&inventory()==objectsBefore&&!Directory.GetDirectories(Path.GetDirectoryName(Path.GetDirectoryName(repo)),"upload-*").Any(),
+                "failed upload leaves no version, scratch directory or loose Git object");
+            string sharedId=null;
+            var final=git.Upload(state(),project.id,commit.id,client.token,key,(content,p,c,ids,files)=>{
+                sharedId=share.PublishPrepared(content,p,c,ids,files);
+                Check(git.Load()==untouched&&inventory()==objectsBefore,"verified NAS snapshot precedes local branch creation");
+                return sharedId;
+            });
+            Check(share.List().rows.Count==1&&share.Describe(sharedId).oid==final[project.id][commit.id]&&
+                run.Run(repo,"rev-parse refs/heads/work/design")==final[project.id][commit.id],"upload creates exactly the approved Git and NAS version");
+            var recovered=share.Take(store,sharedId,Folder(user+"-verification"));
+            Check(store.Matches(store.Register(recovered),key)&&store.Matches(client.token,key)&&
+                File.ReadAllBytes(original).SequenceEqual(bytes),"verified project copy matches the original working files");
+            Reject(()=>git.Upload(state(),project.id,commit.id,client.token,key,null),"identical replay cannot create another branch");
+            run.Run(repo,"fsck --full --strict");
+        }
+
         // Optional, invoked with the same four local copies used by the
         // eDrawings checks. Exercise real binary files without opening CAD.
         static void Tutorial() {
@@ -250,12 +317,13 @@ namespace PartTree {
                 "both original CAD workspaces unchanged after merge preparation");
             foreach(var repo in new[]{a.git,b.git})new GitRunner().Run(repo.DirectoryOf("unit"),"fsck --full --strict");
             Check(true,"both tutorial Git repositories pass integrity checks");
+            if(File.Exists(Path.Combine(dir,"gasket.igs")))ManualUpload(dir);
         }
         public static int Main(string[] args) {
             Program.Home=FolderAtStartup();
             try {
                 if(args.Length==1&&args[0]=="--tutorial")Tutorial();
-                else if(args.Length==0)Run();
+                else if(args.Length==0){Run();ManualUpload();}
                 else throw new ArgumentException("Unexpected arguments");
                 Console.WriteLine("PASS "+count+" distributed checks");return 0;
             }

@@ -30,10 +30,14 @@ function compareManifests(left,right){
   if(op==='相同')continue;
   const drawings=(index.get(stemName(path))||[]).filter(f=>cadKind(f.p)==='drawing');
   let note='';
-  if(kind!=='drawing'&&drawings.some(d=>a.get(fileKey(d.p))?.h===d.h))note='同名工程图未变';
+  if((kind==='part'||kind==='assembly')&&drawings.some(d=>a.get(fileKey(d.p))?.h===d.h))note='同名工程图未变';
   if(!y&&kind!=='drawing')note=drawings.length?'仍有同名工程图':'复核引用';
   if(kind==='drawing'&&!y)note='核对出图范围';
   if(kind==='assembly'&&y&&!note)note='复核装配引用';
+  if(y&&(kind==='part'||kind==='assembly')){
+   const stale=(index.get(stemName(path))||[]).some(f=>cadKind(f.p)==='exchange'&&a.get(fileKey(f.p))?.h===f.h);
+   if(stale)note=[note,'同名交换文件未变'].filter(Boolean).join(' · ')
+  }
   rows.push({p:path,op,kind,note,before:x,after:y})
  }
  return rows.sort((a,b)=>Number(!!b.note)-Number(!!a.note)||a.p.localeCompare(b.p,'zh-CN',{numeric:true}))
@@ -58,7 +62,7 @@ function meetingPage(v){
   <div id="reviewCounts" class="row wrap"></div>
   <div class="toolbar wrap">
    <div class="find">${icon('search')}<input id="reviewSearch" type="search" aria-label="搜索变更文件" placeholder="路径或文件名" value="${esc(s.q)}"></div>
-   <select id="reviewKind" aria-label="文件类型"><option value="">全部类型</option><option value="part">零件</option><option value="assembly">装配体</option><option value="drawing">工程图</option></select>
+   <select id="reviewKind" aria-label="文件类型">${cadTypeOptions}</select>
    <select id="reviewOp" aria-label="变更范围"><option value="">全部变更</option><option>修改</option><option>新增</option><option>移除</option><option>路径大小写</option><option>需复核</option></select>
   </div>
   <div id="meetingDiff" class="scroll">${empty('正在核对两个版本的文件清单…')}</div>
@@ -102,11 +106,11 @@ async function loadComparison(p,a,b,v){
 }
 function drawComparison(){
  const s=meetingState,q=s.q.trim().toLowerCase();
- const visible=s.rows.filter(x=>(!s.kind||s.kind===x.kind)&&(!s.op||(s.op==='需复核'?x.note:s.op===x.op))&&x.p.toLowerCase().includes(q));
+ const visible=s.rows.filter(x=>matchCadType(x.p,s.kind)&&(!s.op||(s.op==='需复核'?x.note:s.op===x.op))&&x.p.toLowerCase().includes(q));
  $('diffTotal').textContent='显示 '+visible.length+' / '+s.rows.length+' 项变更';
  $('meetingDiff').innerHTML=visible.length?`<table class="table"><thead><tr><th>文件 / 相对路径</th><th>变更</th><th>基准 → 评审</th></tr></thead><tbody>${visible.map(x=>`<tr>
   <td><div class="fileline">${fileIcon(x.p)}<span>${esc(x.p)}</span></div>${x.note?'<small class="caution">'+esc(x.note)+'</small>':''}</td>
-  <td>${tag(x.op,x.op==='移除'?'amber':x.op==='新增'?'good':'')}${!proj().demo&&previewEnabled()?btn('previewChange','预览','eye','link small',x.p):''}</td>
+  <td>${tag(x.op,x.op==='移除'?'amber':x.op==='新增'?'good':'')}${!proj().demo&&previewEnabled()&&swPreviewable(x.p)?btn('previewChange','预览','eye','link small',x.p):''}</td>
   <td class="diff-size">${x.before?size(x.before.size):'—'} → ${x.after?size(x.after.size):'—'}${!proj().demo&&x.op==='修改'&&size(x.before.size)===size(x.after.size)?'<small class="mono" title="内容校验值已变化">'+esc(x.before.h.slice(0,8))+' → '+esc(x.after.h.slice(0,8))+'</small>':''}</td></tr>`).join('')}</tbody></table>`:empty(s.rows.length?'当前筛选没有匹配项。':'两个版本文件内容相同。')
 }
 const meetingNotes=p=>(p.minutes||[]).filter(x=>x.left===meetingState.left&&x.right===meetingState.right).reverse();
@@ -161,14 +165,14 @@ async function prepareRelease(){
  const kinds=new Set(files.map(f=>cadKind(f.p)));
  const skipKeys=new Set();
  if(!kinds.has('assembly'))skipKeys.add('references');
- if(!kinds.has('drawing'))skipKeys.add('drawing');
+ if(!kinds.has('drawing')&&!files.some(f=>['DXF','DWG'].includes(cadFormat(f.p))))skipKeys.add('drawing');
  const remaining=p.reviews.filter(r=>r.status==='待审核').length;
  modal('发布正式版',`<div class="row wrap">${tag(c.id,'','tree')}<b>${esc(p.name)}</b>${tag(files.length+' 个文件','gray')}</div>
  <div class="row"><div class="grow">${field('发布名称','<input type="text" id="title" maxlength="64" placeholder="例如 V1.0">')}</div>
  ${field('用途','<select id="releaseStage">'+deliveryStages.map(x=>'<option>'+x+'</option>').join('')+'</select>')}</div>
  <p class="hint">正式版锁定主线快照与文件编码。${remaining?'另有 '+remaining+' 条待审申请，未纳入本次发布。':''}${blank?'有 '+blank+' 个文件尚未设置自定义编码。':''}</p>
  <div class="release-checklist">${releaseChecks.map(([id,label])=>`<div class="row between"><label><input type="checkbox" id="releaseCheck-${id}"><span>${esc(label)}</span></label>${skipKeys.has(id)?`<label class="hint"><input type="checkbox" id="skip-${id}">不涉及</label>`:''}</div>`).join('')}</div>
- <p class="hint">检查结果由负责人填写。文件清单不含项目外的引用、设计表和贴图。</p>`,confirmButtons('releaseOK','确认发布'));
+ <p class="hint">检查结果由负责人填写。目录内的设计表、贴图等配套文件也会交付。请核对资料范围及项目外部引用。</p>`,confirmButtons('releaseOK','确认发布'));
  $('releaseStage').dataset.ref=c.id;
  for(const key of skipKeys){
   const item=$('releaseCheck-'+key),skip=$('skip-'+key);
@@ -250,11 +254,11 @@ function openResolution(){
   <small>${esc(kind(x))} · ${left} ${esc(x.mainHash?.slice(0,8)||'无文件')} · ${right} ${esc(x.reviewHash?.slice(0,8)||'无文件')}</small></div>${options(x,i)}</div>`).join('');
  modal(pair?'合并到新工作副本':'人工整理冲突',`<div class="row wrap">${tag('共同版本 '+plan.ancestor,'gray') }${tag(left+' '+plan.main)}${tag(right+' '+plan.version,'amber')}</div>
   ${pair?`<p class="hint">${esc(work().name)}　＋　${esc(branch(byId(plan.version).b).name)}　·　双方改动 ${plan.conflicts} 项</p>`:''}
-  ${field('新工作分支名称',`<input id="resolutionName" type="text" maxlength="36" value="${esc(name)}">`)}
+  ${field('工作副本名称',`<input id="resolutionName" type="text" maxlength="36" value="${esc(name)}">`)}
   <div class="row between wrap"><b id="pickCount"></b><label class="row"><input type="checkbox" id="pickBoth">仅看双方改动</label></div>
   <div id="resolutionRows">${rows||'<div class="note">两边的文件内容相同，可以记录一次合并来保留两条历史。</div>'}</div>
   <p class="hint">单方变更默认沿用改动侧。手工处理会以${left}文件起步，${left}已删除时使用${right}文件，另取出完整${right}目录供对照。请在 SolidWorks 中逐件核对引用。</p>
-  <p class="note">在所选位置生成独立副本，原工作目录、历史版本与主线都保留。${pair?'提交后记录两个父版本，合入主线仍需负责人审核。':'原申请仍需负责人处理。'}</p>`,btn('cancel','暂不处理')+btn('resolveCreate','选择位置并创建分支','tree','primary'));
+  <p class="note">在所选位置生成独立副本，原目录与主线都保留。上传后再建分支。${pair?'提交后记录两个父版本，合入主线仍需负责人审核。':'原申请仍需负责人处理。'}</p>`,btn('cancel','暂不处理')+btn('resolveCreate','选择位置并创建副本','tree','primary'));
  const recount=()=>{
   const picks=[...$('resolutionRows').querySelectorAll('select')],left=picks.filter(x=>!x.value).length;
   $('pickCount').textContent=`共 ${picks.length} 项 · ${left} 项待选择 · ${picks.filter(x=>x.value==='manual').length} 项手工处理`;
@@ -276,7 +280,7 @@ async function makeResolution(){
  const copy=await wait('正在核对 Git 快照并生成独立工作副本…',()=>rpc(plan.work?'resolveWork':'resolveFiles',{project,main,version,ancestor,review,token:plan.work?work().token:'',choices:JSON.stringify(choices)}));
  if(!copy)return;
  const id=uid(),base=plan.work?work().base:main,resolution={main,version,ancestor,review,work:plan.work,choices,reference:copy.reference};
- p.branches.push({id,name,token:copy.token,path:copy.path,head:main,base,resolution});
+ p.branches.push({id,name,draft:true,token:copy.token,path:copy.path,head:main,base,resolution});
  p.work=id;
  try{await persist({localOnly:!!plan.work})}catch(e){throw Error('分支未保存。副本已保留在 '+copy.path+'。'+e.message)}
  resolutionDraft=null;closeModal();resetView();render();
@@ -288,5 +292,5 @@ function showResolution(b){
  <div class="note"><b>工作目录</b><br>${esc(b.path)}</div>
  ${r.reference?'<div class="note"><b>'+(r.work?'对方':'送审')+'对照目录</b><br>'+esc(r.reference)+'</div>':''}
  ${manual.length?'<div class="stack"><b>需在 SolidWorks 手动处理</b>'+manual.map(k=>'<span>'+esc(k)+'</span>').join('')+'</div>':''}
- <p class="hint">请在 SolidWorks 中确认实际引用位置。只在工作目录进行修改，核对完成后提交并申请合入主线。</p>`,btn('cancel','完成')+btn('folder','打开工作目录','file','primary',b.id))
+ <p class="hint">请在 SolidWorks 中确认实际引用位置。只在工作目录进行修改，核对完成后上传变更并申请合入主线。</p>`,btn('cancel','完成')+btn('folder','打开工作目录','file','primary',b.id))
 }

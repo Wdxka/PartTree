@@ -80,13 +80,16 @@ namespace PartTree {
             string dir=Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"picker-"+Guid.NewGuid().ToString("N"),"底盘总装")).FullName;
             string part=Path.Combine(dir,"底盘.sldasm");
             File.WriteAllText(part,"test fixture");
+            string step=Path.Combine(dir,"底盘.STP");
+            File.WriteAllText(step,"step fixture");
             string original=Environment.CurrentDirectory;
             using(var owner=new Form {ShowInTaskbar=false,StartPosition=FormStartPosition.Manual,Location=new Point(-25000,-25000),Opacity=0}) {
                 Exercise(owner,dir,ExplorerPicker.Purpose.Shared,null);
                 Exercise(owner,dir,ExplorerPicker.Purpose.Project,dir);
                 Exercise(owner,dir,ExplorerPicker.Purpose.Cad,part);
+                Exercise(owner,dir,ExplorerPicker.Purpose.Cad,step);
             }
-            Check(Environment.CurrentDirectory==original&&File.ReadAllText(part)=="test fixture"&&Directory.GetFileSystemEntries(dir).Length==1,"Picker changed source");
+            Check(Environment.CurrentDirectory==original&&File.ReadAllText(part)=="test fixture"&&File.ReadAllText(step)=="step fixture"&&Directory.GetFileSystemEntries(dir).Length==2,"Picker changed source");
             Console.WriteLine("PASS Explorer navigation, path, file filter, cancellation and unchanged source");
             return 0;
         }

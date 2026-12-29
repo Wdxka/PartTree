@@ -41,7 +41,7 @@ namespace PartTree {
         }
         internal static void CheckName(string name) {
             if(String.IsNullOrWhiteSpace(name)||name.IndexOfAny(Path.GetInvalidFileNameChars())>=0||name!=Path.GetFileName(name)||
-               !Store.Cad(name)||name.Any(Char.IsControl))throw new IOException("请选择有效的 SW 零件、装配体或工程图。");
+               !Store.SwDocument(name)||name.Any(Char.IsControl))throw new IOException("请选择有效的 SW 零件、装配体或工程图。");
         }
         internal Source Snapshot(string project,string version,string key,string relative,string hash) {
             if(String.IsNullOrEmpty(project))throw new IOException("未选择版本。");

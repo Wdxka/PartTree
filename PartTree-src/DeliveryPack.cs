@@ -80,7 +80,7 @@ namespace PartTree {
                                 item=new GitVault.Code();
                             }
                             var ext=Path.GetExtension(f.p).ToUpperInvariant();
-                            string kind=ext==".SLDASM"?"装配体":ext==".SLDDRW"?"工程图":"零件";
+                            string kind=ext==".SLDASM"?"装配体":ext==".SLDDRW"?"工程图":ext==".SLDPRT"?"零件":Store.CadFormats.ContainsKey(ext)?Store.CadFormats[ext]:"配套文件";
                             rows.Add(new {path=zipPath,kind,id=item.id,code=item.code,bytes=f.size,sha256=f.h});
                             csv.AppendLine(String.Join(",",Cell(f.p),kind,Cell(item.id),Cell(item.code),
                                 f.size.ToString(CultureInfo.InvariantCulture),Cell(f.h)));
@@ -93,7 +93,7 @@ namespace PartTree {
                         }));
                         Text(zip,expected,"交付说明.txt","\uFEFF"+p.name+"   "+release.name+"   "+version+
                             "\r\nGit "+oid+"\r\n发布时间 "+release.time+"\r\n"+
-                            "共 "+rows.Count+" 个 CAD 文件。完整解压后再打开，请保持 CAD 子目录结构。\r\n"+
+                            "共 "+rows.Count+" 个项目文件。完整解压后再打开，请保持 CAD 子目录结构。\r\n"+
                             "请在 SolidWorks 中重建模型，检查配合、外部引用、图框和工程图版本。\r\n"+
                             "文件清单按文件计数，不包含装配用量和项目外引用。校验值见 manifest.json。\r\n"+
                             (history?"编码已按发布时锁定。":"旧版没有保存发布时的编码，相关列留空。")+"\r\n");

@@ -93,7 +93,7 @@
   press($('title'),'k');press($('title'),'r',true,true);press($('title'),'F5',false);
   test($('dialog').open&&$('title')?.value==='保留修改说明'&&press($('title'),'v',true,true),'编辑提交说明时快捷键保护草稿和原生粘贴');closeModal();
   press($('query'),'v',true,true);test(!$('dialog').open,'搜索输入框保留粘贴功能');
-  press(document.body,'k');test($('dialog').textContent.includes('工程师快捷操作')&&$('dialog').textContent.includes('提交当前工作版本'),'快捷键面板显示工程师常用流程');closeModal();
+  press(document.body,'k');test($('dialog').textContent.includes('工程师快捷操作')&&$('dialog').textContent.includes('核对并上传变更'),'快捷键面板显示工程师常用流程');closeModal();
   await action('settings');const origWork=proj().work;$('work').value='b';$('codePattern').value='[';let badPattern=false;
   try{await action('prefs')}catch(e){badPattern=e.message.includes('正则无效')}
   test(badPattern&&proj().work===origWork,'无效规则不污染未保存的工作分支');
@@ -297,14 +297,14 @@
   await screen('sw-saved');
   test((await rpc('swAdvance')).status.includes('没有待保存')&&!proj().commits.some(c=>c.auto),'无修改跳过写入，保存文件不直接创建项目版本');
   await action('swStop');await action('tree');
-  await until(()=>proj().commits.length===2&&!watching);
-  await scan(true);test(proj().commits.length===2&&current().auto,'SW 写回后生成一个自动小版本，重复检查不再增版');
-  await preferences();test(proj().commits.length===2&&current().changes.length===1,'实际轮询自动版本与差异清单（5 秒）');
+  await until(()=>localDiff()?.changes.length===1&&!watching);
+  await scan(true);test(proj().commits.length===1&&current().id==='R01'&&work().draft,'SW 写回只显示待上传，不创建分支或小版本');
+  await preferences();test(localDiff().changes[0].op==='修改'&&$('workBar').innerText.includes('待上传')&&!nasView.queue.items.length,'实际文件监测报告差异，不进共享队列');
   await screen('local');
   await action('commit');$('title').value='确认孔位';$('changeType').value='dimension';$('changeImpact').value='high';$('changeVerification').value='verified';$('changeReason').value='修正上壳开孔与接口干涉';$('changeScope').value='上壳零件、总装和工程图';$('changeEvidence').value='装配试装并复核工程图';await action('sendCommit');
   test(proj().commits.at(-1).engineering.type==='dimension'&&proj().commits.at(-1).engineering.impact==='high'&&proj().commits.at(-1).engineering.verification==='verified'&&proj().commits.at(-1).engineering.reason.includes('干涉'),'提交保存变更类型、影响等级和设计变更记录');
   await action('meeting');await until(()=>meetingState.ready);
-  test(meetingState.left==='R01'&&meetingState.right==='S02'&&meetingState.rows.length===1&&meetingState.rows[0].op==='修改','本机项目对比以 Git 文件清单为准');
+  test(meetingState.left==='R01'&&meetingState.right==='S01'&&meetingState.rows.length===1&&meetingState.rows[0].op==='修改','本机项目对比以 Git 文件清单为准');
   $('reviewKind').value='assembly';$('reviewKind').dispatchEvent(new Event('input'));
   test(!$('meetingDiff').querySelector('tr')&&$('diffTotal').textContent.includes('0 / 1'),'评审页筛选与计数联动');
   await action('meetingSwap');await until(()=>meetingState.ready);
@@ -316,7 +316,7 @@
   await action('new');$('title').value='试装分支';await action('newOK');closeModal();
   test(!(await rpc('swState')).armed&&!swView.armed,'新建并切换分支时取消原 SW 授权');
   await action('sw');await action('swRead');test(!swView.preview.relative&&$('page').textContent.includes('不在本项目'),'禁止向其他工作分支写回');await action('tree');
-  test(work().path.includes('copies')&&work().head==='S02','新分支建立独立工作副本');
+  test(work().path.includes('copies')&&work().head==='S01'&&work().draft&&!gitCache.get(proj().id).heads[work().id],'新建独立工作副本不提前创建分支');
   await action('switchWork');test($('dialog').textContent.includes('个人设计')&&$('dialog').textContent.includes('个本地版本')&&$('dialog').textContent.includes('基于当前主线')&&!$('dialog').textContent.includes('已同步'),'切换分支时区分本地记录和主线基准');await action('activateWork','a');
   test(work().name==='个人设计'&&work().path.endsWith('fixture'),'工作分支切换');
   await action('tasks');await until(()=>taskDoc()?.getElementById('member')?.options?.length);
@@ -345,13 +345,13 @@
   test(proj().releases[0].ref==='R02'&&Object.values(proj().releases[0].checklist).every(Boolean),'锁定正式版本并保存检查结果');
   deliveryPart.code='MECH-0099';await persist();
   test(proj().releases[0].codes.find(x=>x.id===deliveryPart.id)?.code==='MECH-0042','发布时固定文件内部编码和自定义编码');
-  test(await deniedRpc('delivery',{...refOf(byId('S02')),release:0}),'拒绝将同一快照的非发布节点当正式版导出');
+  test(await deniedRpc('delivery',{...refOf(byId('S01')),release:0}),'拒绝将同一快照的非发布节点当正式版导出');
   await action('delivery','0');test($('dialog').innerText.includes('发布时为准'),'导出前明示 CAD、校验清单和发布身份范围');
   await action('deliverySave','0');test($('dialog').innerText.includes('.zip')&&/^[a-f0-9]{64}$/.test($('deliveryHash')?.textContent),'从正式版标签导出 ZIP 并回读校验');
   await screen('delivery');closeModal();
   await action('show','R02');await action('git');
   const log=gitCache.get(proj().id);
-  test(log.parents.R02.join(',')==='R01,S02'&&log.heads.main==='R02','从 Git 读取双父合并和主线指向');
+  test(log.parents.R02.join(',')==='R01,S01'&&log.heads.main==='R02','从 Git 读取双父合并和主线指向');
   test(log.refs['refs/tags/release/0001']===db.git[proj().id]['release/0001']&&db.git[proj().id].R01===firstId,'Git 正式发布标签与历史不可变');
   await screen('git');closeModal();
   await action('git');await action('githubSettings');$('githubRemote').value='https://example.com/wrong.git';denied=false;try{await action('githubSave')}catch(e){denied=e.message.includes('github.com')}
@@ -430,7 +430,7 @@
   await action('nasPending');await screen('queue');
   await action('nasDrop',firstItem.id);closeModal();
   test(!nasView.queue.items.length&&!!byId('R02'),'取消待传保留本地历史');
-  await action('show','S02');await action('nasShare');await action('nasSend');await until(()=>!nasView.loading);
+  await action('show','S01');await action('nasShare');await action('nasSend');await until(()=>!nasView.loading);
   const queued=nasView.queue.items[0],oldGeneration=nasView.generation;
   await screen('offline');
   await action('switch');pickerButton('projectRemove',fixtureProject).click();
@@ -459,7 +459,7 @@
   await action('nasTake',nasView.rows[0].id);test($('dialog').textContent.includes('已取出 R02')&&current().id==='R02','共享副本取出与原工作分支隔离');closeModal();
   await serviceNas();
   test(!nasView.queue.items.length&&nasView.rows.length===2&&nasView.rows.some(x=>x.record.oid===queued.oid)&&$('nasState').textContent==='已连接','联网后按确认快照自动补传并更新共享列表');
-  const sharedNode=nasView.rows.find(x=>x.record.version==='S02'),rootKey=byId('R01').key;
+  const sharedNode=nasView.rows.find(x=>x.record.version==='S01'),rootKey=byId('R01').key;
   test(sharedNode.record.baseKey===rootKey,'共享工作版本包含主线基准清单校验值');
   await action('nasBranch',sharedNode.id);
   test($('dialog').innerText.includes('相同内容')&&!$('incomingName'),'相同版本不重复导入');closeModal();
@@ -477,8 +477,7 @@
   test(meetingState.rows.length===1&&meetingState.rows[0].op==='修改','接收节点支持逐件设计评审');
   await action('signOut');await signIn('test-member');await action('show','R02');await action('nas');await until(()=>!nasView.loading);
   test(branch('main').head==='R02'&&nasView.rows.length===2,'接收操作没有改动原作者主线或共享列表');
-  await action('nasAuto');await action('nasAutoOn');await queueCall('nasQueue');
-  test(autoRule()?.root===env.nas&&!nasView.queue.items.length,'开启自动共享不追溯过去的小版本');
+  test(!document.querySelector('[data-act=nasAuto]')&&await deniedRpc('nasRule',{project:proj().id,enabled:'yes',generation:nasView.generation}),'不再允许开启自动共享规则');
   await action('show','R01');await action('copy');test($('dialog').textContent.includes('已取出'),'历史版本取出');closeModal();
   await action('settings');test($('owner')&&$('owner').value===env.user&&$('codePattern'),'设置页显示项目负责人和编码规则');$('codePattern').value='^MECH-[0-9]{4}$';await action('preset','2');await action('prefs');
   const invalidCodeState=structuredClone(db);
@@ -514,10 +513,8 @@
   test(shared.mode==='clone'&&shared.projects[0]===peerProject&&codeFiles[capIndex].code===originalCode,'标记另存意向保留原路径、编码和受影响项目');
   await action('show','R01');await action('new');$('title').value='并行方案';await action('newOK');closeModal();
   await rpc('diverge',{token:work().token});await scan(true);
-  test(nasView.queue.items.length===1&&nasView.queue.items[0].oid===oidOf(current())&&current().auto,'新建自动小版本按授权进入共享队列');
-  await action('nas');await until(()=>!nasView.loading);await action('nasAuto');await action('nasAutoOff');
-  test(!autoRule()&&nasView.queue.items.length===1,'关闭自动共享后待传项保留给工程师处理');
-  await action('nasPending');await action('nasDrop',nasView.queue.items[0].id);closeModal();await action('tree');
+  test(!nasView.queue.items.length&&work().draft&&current().id==='R01'&&localDiff().changes.length===1,'工作副本变化不生成自动版本或共享任务');
+  await queueCall('nasQueue');test(!nasView.queue.items.length&&!autoRule(),'读取待传队列也不会写入当前变更');
   await action('commit');$('title').value='另一种开孔方案';$('changeVerification').value='verified';
   const oldKey=draft.data.key,preCount=proj().commits.length;
   denied=false;try{await action('sendCommit')}catch(e){denied=e.message.includes('可能跨项目')}
@@ -539,7 +536,7 @@
   await action('resolveCreate');
   test(branch('main').head==='R02'&&work().path!==stalePath&&work().resolution.reference&&work().resolution.reference!==work().path&&$('dialog').innerText.includes('送审对照目录'),'手工处理生成与原目录分离的工作副本和完整对照工程');
   closeModal();
-  const workBefore=await rpc('capture',{token:work().token,key:byId('R02').key});
+  const workBefore=await rpc('inspect',{token:work().token,key:byId('R02').key});
   test(workBefore.key===byId('R02').key&&branch(originalBranch).head===staleVersion,'手工处理以主线文件起步，送审分支指向不变');
   await rpc('diverge',{token:work().token});await action('commit');$('title').value='完成两侧设计人工整理';
   denied=false;try{await action('sendCommit')}catch(e){denied=e.message.includes('人工整理核对')}
@@ -653,13 +650,15 @@
    const lastTicket=previewSession.file.ticket;closeModal();
    test(await deniedRpc('previewView',{ticket:lastTicket})&&JSON.stringify(db.git)===beforePreview,'关闭预览后票据失效，Git 版本没有变化');
    await action('tree');await rpc('previewEdit',{token:work().token});await scan(false);
-   test(current().id==='S01'&&work().head==='S01','预览测试项目建立第二版');
-   // Publishing S01 is asynchronous. Populate the collaboration metadata
-   // before the baseline so a normal poll between dialogs is idempotent.
+   test(work().head==='R01'&&localDiff()?.changes.length,'预览项目只显示工作目录差异');
+   await action('commit');$('title').value='更新教学模型';await action('onlyCommit');
+   test(current().id==='S01'&&work().head==='S01','手动上传教学模型后建立第二版');
+   // A local upload without a review must not create a shared collaboration record.
    await until(()=>!collabBusy&&!watching);
-   test(await syncCollabRead()&&Array.isArray(proj().collabReviews),'跨版本查看前读取本次提交的协作状态');
    const stateBeforeCompare=JSON.stringify(db);
-   test(await syncCollabRead()&&JSON.stringify(db)===stateBeforeCompare,'再次读取同一共享记录不改变预览基准');
+   const previewCollab=await rpc('collabRead',{project:collabKey(proj())});
+   test(previewCollab.projectId===collabKey(proj())&&previewCollab.revision===0,'本机上传教学模型未在 NAS 建立协作记录');
+   test(!await syncCollabRead()&&JSON.stringify(db)===stateBeforeCompare,'读取空的协作记录不改变预览基准');
    db.skin={...presets[0]};skin(db.skin);
    await rpc('wide');await delay(220);
    await openModelPreview('压板.SLDPRT');await verifyPreviewFrame('painted');
@@ -763,7 +762,7 @@
   await until(()=>remoteForm.location?.selected&&!remoteRunning);
   test(remoteForm.root===foundRoot&&!proj(),'粘贴带引号的文件路径按回车定位，不默认为单文件绑定');
   await action('remoteKind','share');await fixtureRemote('pick-folder');await action('remotePick');
-  test($('sourceSummary').textContent.includes('改用普通 SW 文件夹')&&remoteForm.kind==='share','选择普通目录后提示更换来源，不擅自切换共享选项');
+  test($('sourceSummary').textContent.includes('改用普通 CAD 文件夹')&&remoteForm.kind==='share','选择普通目录后提示更换来源，不擅自切换共享选项');
   $('remoteRoot').value=nasFixture.shared+'\\PartTree-v1';$('remoteRoot').dispatchEvent(new Event('input'));await action('remoteBrowse');
   test(remoteForm.root===nasFixture.shared&&remoteForm.location.adjusted&&remoteForm.location.shared,'选到 PartTree-v1 时自动定位共享根目录');
   await action('remoteBrowse');test(!!$('remoteBranch')&&noOverflow(),'识别共享根目录后可以读取项目列表');
@@ -1106,6 +1105,73 @@
   test(remotePending(proj())&&remoteView(proj()).result.info.record===approvedId,'新共享的副本主线不会替代真正的主线订阅');
   await switchUser('test-member');
   test(!nasView.fetch&&!resolutionDraft&&!db.projects.some(x=>x.id===sharedId),'退出账号清除收取草稿和合并状态');
+  // Working directory checks must be read-only even with a live watcher,
+  // the upload dialog open, a failed NAS write or an account switch.
+  await switchUser('step-maker');
+  await pick('exchange');$('title').value='壳体加工图';await action('importOK');
+  const exchange=step=>rpc('exchangeFixture',{step,token:work().token});
+  const stepProject=proj().id,stepRoot=oidOf(current()),beforeStep=await exchange('stats');
+  test(work().draft&&Object.keys((await loadLog(proj())).heads).join()==='main'&&publishedBranches(proj()).length===1,'初始工作目录没有占用 Git 分支');
+  await scan(true);await action('file');await until(()=>$('fileRows')?.querySelector('td'));
+  $('fileTypeFilter').value='STEP';$('findFile').value='上壳';$('findFile').oninput();
+  await exchange('add');
+  await until(()=>!watching&&localDiff()?.changes.length===1);
+  test($('fileRows').innerText.includes('上壳.StEp')&&$('fileRows').innerText.includes('待上传')&&$('findFile').value==='上壳'&&$('fileTypeFilter').value==='STEP','加入 STEP 后监视器直接更新当前文件页并保留类型和搜索');
+  test(localDiff().changes[0].op==='新增'&&!$('workBar').hidden&&current().id==='R01'&&!$('fileRows').querySelector('[data-act=previewFile]'),'未上传 STEP 仅显示新增，无预览或历史版本');
+  await action('refresh');await action('refresh');await action('workDetails');
+  test($('dialog').textContent.includes('上壳.StEp')&&$('dialog').textContent.includes('首次上传'),'待上传清单包含名称和建分支时机');
+  await action('commit');test($('commitPreview').innerText.includes('上壳.StEp')&&$('uploadBranch')&&$('uploadTarget').value==='local','先给出只读预览和明确的上传目标');
+  closeModal();
+  test(JSON.stringify(await exchange('stats'))===JSON.stringify(beforeStep)&&!nasView.queue.items.length&&work().draft&&proj().commits.length===1&&oidOf(current())===stepRoot,'自动检查、F5、预览及取消均不写对象、清单、Git 提交或共享队列');
+  await exchange('remove');await scan(false);
+  test(!localDiff()&&$('workBar').hidden&&work().draft,'文件恢复至起点后自动消除待上传提示');
+  await exchange('restore');await scan(false);
+  await switchUser('step-reader');
+  await action('nas');await until(()=>!nasView.loading);
+  test(!nasView.rows.some(x=>x.record.projectId===stepProject),'同事看不到尚未上传的工作目录');
+  await switchUser('step-maker');await until(()=>!watching&&localDiff()?.changes.length===1);
+  test(proj().id===stepProject&&work().draft&&localDiff().changes[0].p==='导出\\上壳.StEp'&&proj().commits.length===1,'重新登录从工作目录重建未上传清单');
+  await action('commit');$('title').value='上壳加工用 STEP';$('uploadBranch').value='加工图';$('uploadTarget').value='nas';$('uploadTarget').onchange();
+  await rpc('nasOffline');
+  denied=false;try{await action('onlyCommit')}catch(e){denied=e.message.includes('NAS')}
+  test(denied&&work().draft&&$('title').value==='上壳加工用 STEP'&&proj().commits.length===1&&localDiff().changes.length===1&&Object.keys((await loadLog(proj())).heads).join()==='main'&&!nasView.queue.items.length,'NAS 上传失败不建分支、不增版、不排队，保留待上传项和说明');
+  test(JSON.stringify(await exchange('stats'))===JSON.stringify(beforeStep),'NAS 失败未残留暂存目录、文件对象、清单或未关联的 Git 对象');
+  await rpc('nasOnline');await action('onlyCommit');
+  const stepOid=oidOf(current()),stepHead=await loadLog(proj());
+  test(work().name==='加工图'&&!work().draft&&work().head==='S01'&&stepHead.heads.a==='S01'&&stepHead.parents.S01.join()==='R01'&&!localDiff()&&branch('main').head==='R01','上传成功才创建一次真实 Git 分支，主线不变');
+  await scan(false);await action('commit');
+  test(!localDiff()&&!$('dialog').open&&proj().commits.length===2,'重复刷新或上传相同内容不产生版本');
+  await action('file');await until(()=>$('fileRows')?.querySelector('td'));
+  const stepRow=Array.from($('fileRows').querySelectorAll('tr')).find(x=>x.innerText.includes('上壳.StEp'));
+  test(stepRow.querySelector('.ext').textContent==='STEP'&&!stepRow.querySelector('[data-act=previewFile]')&&stepRow.querySelector('[data-act=cadLinks]'),'STEP 类型、同名模型及预览边界');
+  await exchange('edit');await exchange('files');await scan(false);
+  test(localDiff().changes.length===5&&localDiff().changes.filter(x=>x.op==='修改').length===1&&!localDiff().changes.some(x=>x.p.includes('~$'))&&work().head==='S01','同大小同日期修改、STP、BOM、PDF 和未知扩展名均可发现，忽略锁文件');
+  $('toast').hidden=true;await screen('step-files');
+  await action('tree');$('toast').hidden=true;await screen('step-history');
+  await action('commit');$('title').value='补充支架和装配资料';$('toast').hidden=true;await screen('step-upload');await action('onlyCommit');
+  test(work().head==='S02'&&current().parents[0]==='S01'&&!current().auto&&publishedBranches(proj()).length===2,'再次明确上传后沿现有分支继续，避免重复建分支');
+  await action('show','R01');await action('file');await until(()=>$('fileRows')?.querySelector('td'));
+  await exchange('remove');await exchange('rename');await scan(false);
+  test(current().id==='R01'&&work().head==='S02'&&!$('fileRows').textContent.includes('StEp')&&!$('fileRows').textContent.includes('pdf')&&localDiff().changes.filter(x=>x.op==='移除').length===2,'历史清单固定，移除和改名只作用于工作目录提醒');
+  await action('engineeringFiles');await until(()=>$('fileRows')?.querySelector('.work-file'));
+  test($('fileRows').innerText.includes('上壳.StEp')&&$('fileRows').innerText.includes('图纸.pdf')&&$('fileRows').innerText.includes('移除'),'返回工作目录可见未上传的删除和改名');
+  await action('nas');await until(()=>!nasView.loading);
+  const unsent=localDiff().changes.length;
+  test(!$('workBar').hidden&&$('workBar').innerText.includes('待上传 '+unsent+' 项'),'NAS 共享页保留工作目录的待上传提示');
+  await action('nasShare');
+  test($('dialog').innerText.includes('仅共享已存版本 S02')&&$('dialog').innerText.includes(unsent+' 项变更待上传')&&$('dialog').querySelector('[data-act=commit]'),'共享旧快照时明确区分工作目录尚未上传的变更');
+  await action('commit');
+  test($('commitPreview').innerText.includes('图纸.pdf')&&$('uploadTarget').value==='local','从共享窗口可改为核对当前工作目录，需再次选择并确认目标');
+  closeModal();
+  test(work().head==='S02'&&proj().commits.length===3&&!nasView.queue.items.length&&localDiff().changes.length===unsent,'取消不会上传已存版本或工作目录变更');
+  await switchUser('step-reader');await action('nas');await until(()=>!nasView.loading);
+  const stepRemote=nasView.rows.filter(x=>x.record.projectId===stepProject);
+  test(stepRemote.length===1&&stepRemote[0].record.oid===stepOid&&stepRemote[0].record.count===2,'同事只收到选定的 S01，S02 本机版本和未上传移除仍私有');
+  await action('remoteConnect');$('remoteRoot').value=nasFixture.shared;await action('remoteBrowse');selectOrigin(stepOid);
+  await action('remoteCompare');await action('remoteConfirm');closeModal();
+  const stepCopy=await rpc('files',refOf(current()));
+  test(stepCopy.length===2&&stepCopy.some(x=>x.p==='导出\\上壳.StEp')&&(await rpc('inspect',{token:work().token,key:current().key})).key===current().key,'独立接收方拉取 STEP 后目录、内容和 Git 清单逐项一致');
+  await switchUser('test-member');
   test(errors.length===0,'未捕获界面错误检查');
   await report(true)
  }catch(e){await report(false,e)}

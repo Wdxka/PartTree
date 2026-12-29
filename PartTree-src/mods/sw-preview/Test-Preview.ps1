@@ -22,6 +22,15 @@ $samples = [ordered]@{
     'revision.sldprt' = 'EDraw\claw\claw.sldprt'
     'sheets.slddrw' = 'advdrawings\foodprocessor.slddrw'
 }
+$exchange = [ordered]@{
+    'gasket.igs' = 'importexport\gasket.igs'
+    'housing.x_b' = 'featureworks\housing.x_b'
+    'base.dwg' = 'fromautocad\7550-021.dwg'
+    'rainbow.dxf' = 'importexport\rainbow.dxf'
+}
+if (!($exchange.Values | Where-Object { !(Test-Path -LiteralPath (Join-Path $TutorialRoot $_)) })) {
+    foreach ($entry in $exchange.GetEnumerator()) { $samples.Add($entry.Key,$entry.Value) }
+}
 $work = New-Item -ItemType Directory -Path (Join-Path $repo ('outputs\preview-check-'+[guid]::NewGuid().ToString('N').Substring(0,8)))
 $runner = New-Item -ItemType Directory -Path (Join-Path $work.FullName 'PartTree-src')
 $fixtures = New-Item -ItemType Directory -Path (Join-Path $work.FullName 'preview-fixtures')
@@ -70,5 +79,5 @@ try {
     foreach ($entry in $hashes.GetEnumerator()) {
         if ((Get-FileHash -LiteralPath $entry.Key).Hash -ne $entry.Value) { throw "Test input was modified: $($entry.Key)" }
     }
-    Write-Output 'Verified SHA-256 of the four original tutorials and all four input copies'
+    Write-Output "Verified SHA-256 of $($samples.Count) original tutorials and all input copies"
 }

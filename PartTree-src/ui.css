@@ -44,7 +44,7 @@ main{flex:1;min-width:0;display:flex;flex-direction:column}header{height:58px;di
 .detail{display:flex;flex-direction:column}.dhead{padding:17px 19px;border-bottom:1px solid var(--line);height:61px}.padded{padding:17px 19px}.detail h2{margin:10px 0 6px;font-size:1.13em;overflow-wrap:anywhere}
 .illustration{background-color:var(--panel);background-image:radial-gradient(#6386a933 1px,transparent 1.2px);background-size:14px 14px;border-radius:8px;overflow:hidden;position:relative;margin:16px 0}.illustration svg{display:block;width:100%;height:clamp(130px,20vh,185px)}.illustration small{position:absolute;right:10px;bottom:7px;color:#526d87;font-size:11px;background:#ffffffbb;padding:1px 5px;border-radius:3px}
 .detail p{line-height:1.75;overflow-wrap:anywhere}.fact{display:grid;grid-template-columns:72px 1fr;margin:10px 0;align-items:start;gap:5px;font-size:.93em;word-break:break-word}.fact>span:first-child{color:var(--muted)}
-.divider{border-top:1px solid var(--line);margin:17px 0}.fileline{display:flex;align-items:center;gap:9px;margin:13px 0;font-size:.93em}.ext{width:35px;flex:none;height:25px;text-align:center;border:1px solid color-mix(in srgb,currentColor 24%,transparent);border-radius:5px;font:600 11px/23px Consolas,monospace;background:var(--sub)}.foot{padding:15px 17px;border-top:1px solid var(--line);display:flex;gap:9px}.foot button{flex:1;padding:9px 6px}
+.divider{border-top:1px solid var(--line);margin:17px 0}.fileline{display:flex;align-items:center;gap:9px;margin:13px 0;font-size:.93em}.ext.exchange{min-width:43px;width:auto;padding:0 5px;white-space:nowrap}.ext{width:35px;flex:none;height:25px;text-align:center;border:1px solid color-mix(in srgb,currentColor 24%,transparent);border-radius:5px;font:600 11px/23px Consolas,monospace;background:var(--sub)}.foot{padding:15px 17px;border-top:1px solid var(--line);display:flex;gap:9px}.foot button{flex:1;padding:9px 6px}
 .table{width:100%;border-collapse:collapse;font-size:.96em}.table td,.table th{text-align:left;padding:13px 16px;border-bottom:1px solid var(--line);font-weight:400}.table td{overflow-wrap:anywhere}.table th{white-space:nowrap;color:var(--muted);font-size:.94em;background:var(--sub);position:sticky;top:0;z-index:2}.table tr:hover td{background:var(--sub)}.table .fileline{margin:0;font-size:1em}.table small{display:block}
 .review{display:flex;gap:18px;align-items:center;padding:20px 22px;border-bottom:1px solid var(--line)}.review:last-child{border:0}.review h3{margin:7px 0}.review small{display:block;overflow-wrap:anywhere}.empty{display:flex;align-items:center;justify-content:center;text-align:center;padding:32px 20px;color:var(--muted)}
 .engineering-strip{display:flex;align-items:center;flex:none;gap:16px;padding:7px 13px 7px 18px;border:1px solid var(--line);border-radius:9px;background:var(--paper);color:var(--muted);font-size:.94em;white-space:nowrap}
@@ -364,3 +364,17 @@ dialog:has(.fetch-trail) .remote-panel,dialog:has(.fetch-trail) .remote-diff{gap
 .route-options .mono{color:var(--muted);font-size:.93em}
 .route-options>button[aria-pressed=true]{color:var(--blue);border-color:var(--blue);background:var(--pale)}
 .route-options>button:focus-visible{outline-offset:-3px}
+/* Unpublished changes never appear as graph nodes. */
+#rail .work-count{background:#ffcf82;color:#503105}
+.work-bar{display:flex;align-items:center;gap:15px;flex:none;min-width:0;border:1px solid color-mix(in srgb,var(--amber) 30%,var(--line));border-radius:9px;padding:7px 12px 7px 16px;color:var(--muted);font-size:.94em;background:color-mix(in srgb,var(--amber) 6%,var(--paper))}
+.work-bar b{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--amber)}
+.work-bar .grow{color:var(--ink)}
+.work-bar[hidden]{display:none}
+.work-file td{background:color-mix(in srgb,var(--amber) 4%,var(--paper))}
+.work-list{max-height:42vh;overflow:auto;border-block:1px solid var(--line)}
+.work-list .fileline,.preview-files .fileline{margin:9px 0;overflow-wrap:anywhere}
+.upload-plan{display:grid;gap:8px}
+.upload-plan .grow{flex:1;min-width:165px}
+.upload-plan input,.upload-plan select{width:100%}
+dialog:has(#uploadTarget){width:min(690px,95vw)}
+#commitPreview .preview-files{max-height:min(25vh,210px)}

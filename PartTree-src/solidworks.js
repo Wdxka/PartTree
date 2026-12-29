@@ -60,7 +60,7 @@ function swPage(){
    ${btn('swBackups','本机副本','file','small')}</div>
   </section>
  </div>
- <div class="swFoot">${icon('clock')}<span>停用时不定时访问 SW。自动保存只写回工作文件。小版本、NAS 同步和正式发布各自按原设置执行。</span></div>
+ <div class="swFoot">${icon('clock')}<span>停用时不定时访问 SW。自动保存只写回工作文件。PartTree 仅提示变化，需手动上传才能建分支或更新版本。</span></div>
  </div>`;
  if(swBusy)for(const b of $('page').querySelectorAll('[data-act^=sw]'))if(!['swHelp','swStop','swBackups'].includes(b.dataset.act))b.disabled=true
 }

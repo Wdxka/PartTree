@@ -51,7 +51,25 @@ namespace PartTree {
         readonly string home, objects, manifests, index, registry;
         readonly Dictionary<string,string> roots;
         public static JavaScriptSerializer Json() { return new JavaScriptSerializer { MaxJsonLength = 67108864, RecursionLimit = 100 }; }
-        static readonly string[] types = { ".sldprt",".sldasm",".slddrw" };
+        // CAD types drive picking and presentation. Project content can also
+        // include ordinary supporting files, never automatic SW writes.
+        internal static readonly Dictionary<string,string> CadFormats=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase) {
+            {".sldprt","PRT"},{".sldasm","ASM"},{".slddrw","DRW"},
+            {".step","STEP"},{".stp","STEP"},{".stpz","STEP"},{".stepz","STEP"},
+            {".stpx","STEP"},{".stpxz","STEP"},{".p21","STEP"},
+            {".igs","IGES"},{".iges","IGES"},
+            {".x_t","Parasolid"},{".x_b","Parasolid"},{".xmt_txt","Parasolid"},{".xmt_bin","Parasolid"},
+            {".sat","ACIS"},{".sab","ACIS"},{".jt","JT"},
+            {".stl","STL"},{".3mf","3MF"},{".dxf","DXF"},{".dwg","DWG"}
+        };
+        internal static string CadPatterns(params string[] formats) {
+            return String.Join(";",CadFormats.Where(x=>formats.Length==0||formats.Contains(x.Value)).Select(x=>"*"+x.Key));
+        }
+        internal static bool SwDocument(string path) {
+            if(!Cad(path))return false;
+            string kind=CadFormats[Path.GetExtension(path)];
+            return kind=="PRT"||kind=="ASM"||kind=="DRW";
+        }
         public Store(string root) {
             home = root;
             objects = Path.Combine(home,"objects");
@@ -121,16 +139,46 @@ namespace PartTree {
         }
         internal static bool Cad(string rel) {
             var name = Path.GetFileName(rel);
-            return !name.StartsWith("~") && !name.StartsWith(".") && types.Contains(Path.GetExtension(name).ToLowerInvariant());
+            return !String.IsNullOrEmpty(name)&&!name.StartsWith("~")&&!name.StartsWith(".")&&CadFormats.ContainsKey(Path.GetExtension(name));
         }
-        static void ListCad(DirectoryInfo dir, int prefix, List<Entry> all) {
+        // An engineering project may include BOMs, supplier formats and
+        // extensionless files. Skip transient/private sidecars and files that
+        // would be executable on Windows when restored from an untrusted NAS.
+        static readonly HashSet<string> ExcludedExtensions=new HashSet<string>(
+            (".tmp .temp .bak .swp .swo .lock .lck .partial .crdownload .part .dwl .dwl2 .slderr "+
+             ".exe .com .dll .sys .ocx .cpl .scr .msi .msp .msu .mst .pif .cmd .bat .ps1 .psm1 .psd1 .psc1 "+
+             ".vbs .vbe .js .jse .wsf .wsh .wsc .hta .jar .reg .inf .lnk .url .scf .library-ms .search-ms "+
+             ".chm .application .appref-ms .gadget .sldswp .swp .swb .pem .pfx .key .p12").Split(' '),StringComparer.OrdinalIgnoreCase);
+        internal static bool ProjectFolder(string name) {
+            return !String.IsNullOrEmpty(name)&&!name.StartsWith(".")&&!name.StartsWith("~")&&
+                !name.EndsWith(".partial",StringComparison.OrdinalIgnoreCase)&&
+                !name.Equals("PartTree-v1",StringComparison.OrdinalIgnoreCase)&&
+                !name.Equals("$RECYCLE.BIN",StringComparison.OrdinalIgnoreCase)&&
+                !name.Equals("System Volume Information",StringComparison.OrdinalIgnoreCase);
+        }
+        internal static bool ProjectFile(string relative) {
+            if(String.IsNullOrEmpty(relative))return false;
+            string name=Path.GetFileName(relative);
+            if(String.IsNullOrEmpty(name)||name.StartsWith(".")||name.StartsWith("~")||name.EndsWith("~")||
+                name.Equals("desktop.ini",StringComparison.OrdinalIgnoreCase)||name.Equals("thumbs.db",StringComparison.OrdinalIgnoreCase)||
+                name.Equals("autorun.inf",StringComparison.OrdinalIgnoreCase)||ExcludedExtensions.Contains(Path.GetExtension(name)))return false;
+            if(name!=relative) {
+                var parts=relative.Split('\\','/');
+                for(int i=0;i<parts.Length-1;i++)if(!ProjectFolder(parts[i]))return false;
+            }
+            return true;
+        }
+        internal static bool Include(FileSystemInfo item) {
+            if((item.Attributes&(FileAttributes.System|FileAttributes.Hidden|FileAttributes.Temporary))!=0)return false;
+            return item is DirectoryInfo?ProjectFolder(item.Name):ProjectFile(item.Name);
+        }
+        static void ListProject(DirectoryInfo dir, int prefix, List<Entry> all) {
             foreach (var item in dir.GetFileSystemInfos()) {
-                if ((item.Attributes & FileAttributes.ReparsePoint) != 0) {
-                    if (item is DirectoryInfo || Cad(item.Name)) throw new IOException("发现链接或云占位文件，无法保证快照完整。请检查 " + item.FullName);
-                    continue;
-                }
-                if (item is DirectoryInfo) ListCad((DirectoryInfo)item,prefix,all);
-                else if (Cad(item.Name)) {
+                if(!Include(item))continue;
+                if ((item.Attributes & (FileAttributes.ReparsePoint|FileAttributes.Offline)) != 0)
+                    throw new IOException("发现链接或云占位文件，无法保证快照完整。请检查 " + item.FullName);
+                if (item is DirectoryInfo) ListProject((DirectoryInfo)item,prefix,all);
+                else {
                     long length;
                     string stamp=CadStamp.Read(item.FullName,false,out length);
                     all.Add(new Entry { p=item.FullName.Substring(prefix),size=length,h=stamp });
@@ -139,7 +187,7 @@ namespace PartTree {
         }
         static List<Entry> Enumerate(string dir) {
             var list = new List<Entry>();
-            ListCad(new DirectoryInfo(dir),DirPath(dir).Length,list);
+            ListProject(new DirectoryInfo(dir),DirPath(dir).Length,list);
             list.Sort((a,b) => StringComparer.Ordinal.Compare(a.p,b.p));
             return list;
         }
@@ -150,15 +198,86 @@ namespace PartTree {
         static void CheckId(string id) {
             if (id == null || !Regex.IsMatch(id,@"\A[a-f0-9]{64}\z")) throw new InvalidDataException("版本标识无效。");
         }
-        internal string ObjectPath(string hash) { CheckId(hash); return Path.Combine(objects,hash.Substring(0,2),hash); }
+        Store fallback;
+        internal string ObjectPath(string hash) {
+            CheckId(hash);
+            if(fallback!=null){
+                string existing=fallback.ObjectPath(hash);
+                if(File.Exists(existing))return existing;
+            }
+            return Path.Combine(objects,hash.Substring(0,2),hash);
+        }
+
+        // A single upload is prepared beside the live vault on the same
+        // volume. Existing content is verified in place. New bytes, the
+        // manifest and unreferenced Git objects stay private until success.
+        internal sealed class UploadStage:IDisposable {
+            readonly Store live;
+            readonly string path;
+            internal readonly Store content;
+            internal readonly string scratch;
+            internal UploadStage(Store store,string token) {
+                live=store;
+                var source=store.Folder(token);
+                path=Path.Combine(live.home,"upload-"+Guid.NewGuid().ToString("N"));
+                if(Directory.Exists(path))throw new IOException("上传暂存目录已被占用。");
+                content=new Store(path){fallback=store};
+                content.roots.Add(token,source);
+                scratch=Directory.CreateDirectory(Path.Combine(path,"git")).FullName;
+            }
+            // Only move new, immutable objects. Never replace an existing file.
+            internal void Promote(string key,string repo) {
+                foreach(var e in content.Files(key).GroupBy(x=>x.h).Select(g=>g.First())){
+                    var from=content.ObjectPath(e.h);
+                    var to=live.ObjectPath(e.h);
+                    if(from==to)continue;
+                    Directory.CreateDirectory(Path.GetDirectoryName(to));
+                    File.Move(from,to);
+                }
+                string manifest=Path.Combine(live.manifests,key+".json");
+                if(File.Exists(manifest))live.Manifest(key);
+                else File.Move(Path.Combine(content.manifests,key+".json"),manifest);
+                var objects=Path.Combine(repo,"objects");
+                foreach(var prefix in new DirectoryInfo(scratch).GetDirectories()){
+                    if(!Regex.IsMatch(prefix.Name,@"\A[0-9a-f]{2}\z")||(prefix.Attributes&FileAttributes.ReparsePoint)!=0)continue;
+                    string dir=Path.Combine(objects,prefix.Name);
+                    Directory.CreateDirectory(dir);
+                    if((File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)throw new IOException("Git 对象目录不能为链接。");
+                    foreach(var file in prefix.GetFiles()){
+                        if(!Regex.IsMatch(file.Name,@"\A[0-9a-f]{38}\z")||(file.Attributes&FileAttributes.ReparsePoint)!=0)
+                            throw new IOException("Git 暂存对象无效。");
+                        string target=Path.Combine(dir,file.Name);
+                        if(!File.Exists(target))File.Move(file.FullName,target);
+                    }
+                }
+            }
+            void Clear(DirectoryInfo dir) {
+                if(!Inside(dir.FullName,path)||(dir.Attributes&FileAttributes.ReparsePoint)!=0)return;
+                foreach(var item in dir.GetFileSystemInfos()){
+                    if((item.Attributes&FileAttributes.ReparsePoint)!=0)continue;
+                    if(item is DirectoryInfo)Clear((DirectoryInfo)item);
+                    else {
+                        if((item.Attributes&FileAttributes.ReadOnly)!=0)item.Attributes&=~FileAttributes.ReadOnly;
+                        item.Delete();
+                    }
+                }
+                dir.Delete(false);
+            }
+            public void Dispose() {
+                try { Clear(new DirectoryInfo(path)); }
+                catch(IOException) { /* A temporarily locked scratch file is never a version. */ }
+                catch(UnauthorizedAccessException) { }
+            }
+        }
         internal long FilesHashed {get; private set;}
-        string Put(string file, long size) {
+        string ReadContent(string file,long size,bool save) {
             // SolidWorks keeps an open write handle even after a successful
             // Ctrl+S. Do not lock it out of the next save or rename.
             using (var f = new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,131072,FileOptions.SequentialScan)) {
-                if (f.Length != size || size == 0) throw new IOException("文件正在保存或为空，稍后重试。 " + file);
+                if (f.Length != size || (save && size == 0 && Cad(file))) throw new IOException("文件正在保存或为空，稍后重试。 " + file);
                 FilesHashed++;
                 var hash = Sha(f);
+                if(!save)return hash;
                 var dst = ObjectPath(hash);
                 if (File.Exists(dst)) {
                     if (new FileInfo(dst).Length != size || Digest(dst) != hash) throw new InvalidDataException("本地存档校验失败。 " + file);
@@ -180,20 +299,36 @@ namespace PartTree {
             return Snapshot(token,null,null);
         }
         internal string Snapshot(string token,Func<Entry,string> reuse,Action<Entry,string> remember) {
+            List<Entry> files;
+            return Measure(token,true,out files,reuse,remember);
+        }
+        // Inspection computes exactly the identity an upload would have. It
+        // must not create objects, manifests, Git refs or even a temp file.
+        internal object Inspect(string token,string previous,Func<Entry,string> reuse=null,Action<Entry,string> remember=null) {
+            List<Entry> files;
+            string key=Measure(token,false,out files,reuse,remember);
+            return Changes(previous,key,files);
+        }
+        internal bool Matches(string token,string key) {
+            List<Entry> files;
+            return Measure(token,false,out files,null,null)==key;
+        }
+        string Measure(string token,bool save,out List<Entry> list,Func<Entry,string> reuse,Action<Entry,string> remember) {
             var dir = Folder(token);
-            var list = Enumerate(dir);
-            if (list.Count == 0) throw new IOException("没有可记录的 SolidWorks 零件、装配体或工程图。原有版本已保留。");
+            list = Enumerate(dir);
+            if (save&&list.Count==0) throw new IOException("工作目录为空，暂不能上传空版本。原有版本已保留。");
             var serializer = Json();
             var before = serializer.Serialize(list);
             foreach(var item in list) {
                 string hash=reuse==null?null:reuse(item);
-                if(hash==null)hash=Put(Path.Combine(dir,item.p),item.size);
+                if(hash==null)hash=ReadContent(Path.Combine(dir,item.p),item.size,save);
                 if(remember!=null)remember(item,hash);
                 item.h=hash;
             }
             if (before != serializer.Serialize(Enumerate(dir))) throw new IOException("保存期间工作目录发生了变化，请重试。");
             var body = serializer.Serialize(list);
             var key = Program.Hash(Program.Utf.GetBytes(body));
+            if(!save)return key;
             var file = Path.Combine(manifests,key + ".json");
             if (!File.Exists(file)) Atomic(file,body);
             else if (Digest(file) != key) throw new IOException("已有版本清单损坏。");
@@ -222,12 +357,12 @@ namespace PartTree {
             var changes = new List<object>();
             foreach(var f in files) {
                 string h;
-                if(!old.TryGetValue(f.p,out h)) changes.Add(new { p = f.p, op = "新增" });
-                else if (h != f.h) changes.Add(new { p = f.p, op = "修改" });
+                if(!old.TryGetValue(f.p,out h)) changes.Add(new { p = f.p, op = "新增", size = f.size });
+                else if (h != f.h) changes.Add(new { p = f.p, op = "修改", size = f.size });
                 old.Remove(f.p);
             }
             foreach(var p in old.Keys) changes.Add(new { p, op = "移除" });
-            return new { key, count = files.Count, bytes = files.Sum(f => f.size), changes };
+            return new { key, count = files.Count, bytes = files.Sum(f => f.size), hasSw = files.Any(f=>SwDocument(f.p)), changes };
         }
         internal string OutputFolder(string target) {
             var dest = LocalFolder(target);
@@ -247,7 +382,7 @@ namespace PartTree {
                 foreach(var entry in list) {
                     stop.ThrowIfCancellationRequested();
                     var path = Path.GetFullPath(Path.Combine(temp,entry.p));
-                    if (!path.StartsWith(DirPath(temp),StringComparison.OrdinalIgnoreCase) || entry.p.Contains(":") || Path.IsPathRooted(entry.p) || !Cad(entry.p))
+                    if (!path.StartsWith(DirPath(temp),StringComparison.OrdinalIgnoreCase) || entry.p.Contains(":") || Path.IsPathRooted(entry.p) || !ProjectFile(entry.p))
                         throw new InvalidDataException("版本中存在无效路径。");
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
                     if(externalCopy==null)File.Copy(ObjectPath(entry.h),path,false);

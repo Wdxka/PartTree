@@ -58,8 +58,10 @@ namespace PartTree {
             Action save=()=>store.Save(Store.Json().Serialize(data));
             save();
             var box=new NasOutbox(dir,44,store);
-            box.SetRule("p",destination,true);
-            Check(box.Reconcile(destination).items.Count==0,"no retroactive automatic sharing");
+            var legacy=box.Snapshot();
+            legacy.rules.Add(new NasOutbox.Rule{project="p",root=destination,cursor=2,anchor=ids["S01"]});
+            Store.Atomic(Path.Combine(dir,"nas-outbox.json"),Store.Json().Serialize(legacy));
+            Check(box.Snapshot().items.Count==0,"no retroactive automatic sharing");
             project.commits=project.commits.Concat(new[]{
                 new GitVault.Commit{id="S02",key=key,b="b",auto=true},
                 new GitVault.Commit{id="S03",key=key,b="b"},
@@ -67,32 +69,31 @@ namespace PartTree {
             ids.Add("S02",new string('3',40));ids.Add("S03",new string('4',40));ids.Add("R02",new string('5',40));
             save(); // simulate interruption between vault persistence and queue discovery
             box=new NasOutbox(dir,44,store);
-            var item=box.Reconcile(destination).items.Single();
-            Check(item.version=="S02"&&item.oid==ids["S02"],"recover only the authorized automatic version");
+            Check(box.Snapshot().items.Count==0&&box.Snapshot().rules.Single().cursor==2,"old sharing rule is inert on startup");
+            var item=box.Enqueue(destination,"p","S02",key,ids["S02"]).items.Single();
+            Check(item.version=="S02"&&item.oid==ids["S02"],"explicit send pins the selected legacy version");
             Check(box.Enqueue(destination,"p","S02",key,item.oid).items.Count==1,"recover idempotently after restart");
             Deny(()=>box.Enqueue(destination,"p","S02",key,ids["S03"]),"wrong Git ID");
-            Deny(()=>new NasOutbox(dir,45,store).Reconcile(destination),"wrong local account");
+            Deny(()=>new NasOutbox(dir,45,store).Snapshot(),"wrong local account");
             Deny(()=>box.Send(new NasStore(Path.Combine(dir,"other")),null,item.id),"wrong NAS root");
             data.removedProjects=new[]{"p"};save();
             var paused=new NasOutbox(dir,44,store);
-            Check(paused.Reconcile(destination).items.Single().id==item.id,"removed project keeps queued version on restart");
+            Check(paused.Snapshot().items.Single().id==item.id,"removed project keeps queued version on restart");
             Deny(()=>paused.Send(new NasStore(destination),null,item.id),"removed project blocks queued upload");
             Deny(()=>paused.Enqueue(destination,"p","S03",key,ids["S03"]),"removed project blocks new uploads");
-            Deny(()=>paused.SetRule("p",destination,true),"removed project blocks enabling automatic uploads");
+            Check(paused.Snapshot().rules.Count==1,"removing a project keeps legacy settings inert");
             data.removedProjects=new string[0];save();
-            var resumed=box.Reconcile(destination);
+            var resumed=box.Snapshot();
             Check(resumed.items.Single().oid==item.oid&&resumed.rules.Single().project=="p","restoring retains the authorized snapshot and rule");
             box.Remove(item.id);
-            Check(new NasOutbox(dir,44,store).Reconcile(destination).items.Count==0,"cancelled item stays cancelled");
+            Check(new NasOutbox(dir,44,store).Snapshot().items.Count==0,"cancelled item stays cancelled");
             project.commits=project.commits.Concat(new[]{new GitVault.Commit{id="S04",key=key,b="b",auto=true}}).ToArray();
             ids.Add("S04",new string('6',40));save();
-            var elsewhere=Path.Combine(dir,"other");
-            Check(box.Reconcile(elsewhere).items.Count==0&&new NasOutbox(dir,44,store).Reconcile(destination).items.Count==0,
-                "automatic snapshots created under a paused rule stay local after returning");
-            ids["S04"]=ids["R01"];save();
-            Deny(()=>box.Reconcile(destination),"changed consent boundary");
+            Check(box.Snapshot().items.Count==0&&new NasOutbox(dir,44,store).Snapshot().items.Count==0,
+                "new legacy snapshots never enter the queue");
+            Check(box.RemoveLegacyRule("p").rules.Count==0&&box.Snapshot().items.Count==0,"forget a legacy sharing rule without sending anything");
             File.WriteAllText(Path.Combine(dir,"nas-outbox.json"),"{",Program.Utf);
-            Deny(()=>box.Reconcile(destination),"invalid queue is never sent");
+            Deny(()=>box.Snapshot(),"invalid queue is never sent");
             Check(!Directory.Exists(destination),"queue tests perform no network writes");
             foreach(var bad in new[]{@"D:relative",@"\relative",@"\\incomplete",@"C:\",@"C:\root\PartTree-v1\objects"})
                 Deny(()=>NasSettings.Normalize(bad),"reject ambiguous or internal NAS path "+bad);
@@ -107,6 +108,8 @@ namespace PartTree {
             var vault=new GitVault(root,store);
             var part=Path.Combine(work,"=component.SLDPRT");
             File.WriteAllText(part,"CAD001",Program.Utf);
+            File.WriteAllText(Path.Combine(work,"加工.StEp"),"ISO-10303-21;",Program.Utf);
+            File.WriteAllText(Path.Combine(work,"BOM.xlsx"),"materials",Program.Utf);
             var key=store.Snapshot(store.Register(work));
             const string date="2020-08-10T16:00:00Z";
             var record=new GitVault.Project{id="archive",name="archive",commits=new[]{
@@ -135,7 +138,15 @@ namespace PartTree {
             var original=Program.Hash(File.ReadAllBytes(archive));
             Check(DeliveryPack.Cell("  =x").StartsWith("\"'")&&DeliveryPack.Cell("@x").StartsWith("\"'")&&DeliveryPack.Cell("a\"b")=="\"a\"\"b\"",
                 "neutralize spreadsheet formula cells and escape quotes");
-            var obj=store.ObjectPath(store.Files(key).Single().h);
+            using(var file=File.OpenRead(archive))
+            using(var zip=new System.IO.Compression.ZipArchive(file,System.IO.Compression.ZipArchiveMode.Read))
+            using(var reader=new StreamReader(zip.GetEntry("文件清单.csv").Open())){
+                var text=reader.ReadToEnd();
+                Check(text.Contains("\"加工.StEp\",STEP,")&&text.Contains("\"BOM.xlsx\",配套文件,")&&
+                    zip.GetEntry("CAD/加工.StEp").Length==13&&zip.GetEntry("CAD/BOM.xlsx").Length==9,
+                    "STEP and ordinary project attachments retain correct labels and payload in delivery");
+            }
+            var obj=store.ObjectPath(store.Files(key).Single(e=>e.p=="=component.SLDPRT").h);
             File.WriteAllText(obj,"BAD001",Program.Utf);
             Deny(()=>DeliveryPack.Create(store,vault,"archive",0,"R01",key,output),"reject same-size corrupt delivery object");
             Check(Directory.GetFiles(output).Length==1&&original==Program.Hash(File.ReadAllBytes(archive))&&File.ReadAllText(part)=="CAD001",

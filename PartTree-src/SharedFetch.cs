@@ -142,7 +142,7 @@ namespace PartTree {
             foreach(var step in steps) {
                 stop.ThrowIfCancellationRequested();
                 step.files=step==steps.Last()?tip:share.ReadManifest(share.Describe(step.record));
-                if(step.files.Any(f=>!Store.Cad(f.p)))throw new InvalidDataException("历史版本包含临时文件，请核对来源。");
+                if(step.files.Any(f=>!Store.ProjectFile(f.p)))throw new InvalidDataException("历史版本包含临时文件，请核对来源。");
                 if((total+=step.files.Count)>500000)throw new IOException("历史文件条目较多，请从更早的版本分批收取。");
                 foreach(var file in step.files) {
                     long size;

@@ -12,8 +12,10 @@ namespace PartTree {
             public int attempts;
         }
         public sealed class Rule {
-            public string project,root,anchor;
-            public int cursor;
+            public string project {get;set;}
+            public string root {get;set;}
+            public string anchor {get;set;}
+            public int cursor {get;set;}
         }
         public sealed class Data {
             public long account;
@@ -44,7 +46,8 @@ namespace PartTree {
             } catch {throw Invalid();}
         }
         void Save(Data d) {Store.Atomic(path,Store.Json().Serialize(d));}
-        // Read without advancing any upload cursors while previewing a deletion.
+        // Legacy rules are readable for migration and trash cleanup only.
+        // No scan, login or address change can discover versions to upload.
         internal Data Snapshot(){lock(gate)return Read();}
         GitVault.State State(){return Store.Json().Deserialize<GitVault.State>(store.Load());}
         static GitVault.Project Project(GitVault.State s,string id) {
@@ -58,44 +61,10 @@ namespace PartTree {
             d.items.Add(new Item {id=Guid.NewGuid().ToString("N"),project=p.id,name=p.name,version=c.id,key=c.key,
                 oid=oid,root=root,title=c.title,added=DateTime.UtcNow.ToString("o")});
         }
-        // Record the consent boundary and the newly discovered versions in a single
-        // atomic write. A crash after saving the project is recovered on the next read.
-        public Data Reconcile(string activeRoot){
+        public Data RemoveLegacyRule(string project) {
             lock(gate){
                 var d=Read();
-                if(d.rules.Count==0)return d;
-                var s=State();
-                bool changed=false;
-                foreach(var rule in d.rules){
-                    if(s.IsRemoved(rule.project))continue;
-                    var p=Project(s,rule.project);
-                    var ids=s.git[p.id];
-                    if(rule.cursor>p.commits.Length||ids[p.commits[rule.cursor-1].id]!=rule.anchor)throw Invalid();
-                    if(rule.cursor==p.commits.Length)continue;
-                    // Advance across changes made while a destination was paused,
-                    // but never enqueue them for a different (or previous) share.
-                    if(Same(activeRoot,rule.root)) {
-                        foreach(var c in p.commits.Skip(rule.cursor).Where(c=>c.auto&&c.b!="main"))
-                            Add(d,p,c,rule.root,ids[c.id]);
-                    }
-                    rule.cursor=p.commits.Length;
-                    rule.anchor=ids[p.commits.Last().id];
-                    changed=true;
-                }
-                if(changed)Save(d);
-                return d;
-            }
-        }
-        public Data SetRule(string project,string root,bool enabled) {
-            lock(gate){
-                var d=Read();
-                d.rules.RemoveAll(r=>r.project==project);
-                if(enabled){
-                    var s=State();var p=Project(s,project);
-                    d.rules.Add(new Rule{project=project,root=NasSettings.Normalize(root),
-                        cursor=p.commits.Length,anchor=s.git[project][p.commits.Last().id]});
-                }
-                Save(d);
+                if(d.rules.RemoveAll(r=>r.project==project)>0)Save(d);
                 return d;
             }
         }

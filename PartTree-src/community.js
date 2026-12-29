@@ -13,7 +13,7 @@ function loginPage(name='',problem=''){
  swView=null;swBusy=false;
  resetRemotes();collabWrites.clear();collabLast=0;
  db=env=null;saved=query=filter=focusFile=selected=lastTime=err=reportKey=actionId='';versionOfView++;
- codeFiles=[];draft=picking=resolutionDraft=incoming=null;gitCache.clear();
+ resetWorkChecks();codeFiles=[];draft=picking=resolutionDraft=incoming=null;gitCache.clear();
  Object.assign(meetingState,{project:'',left:'',right:'',q:'',op:'',kind:'',rows:[],ready:false});
  Object.assign(nasView,{queue:emptyQueue(),queueError:'',checking:false,sending:'',generation:-1,loading:false,last:'',error:'',rows:[],rejected:0,query:'',draft:null,request:nasView.request+1});
  for(const id of ['page','dialog','switcher','crumb','last','avatar','user','nav','toast'])$(id).replaceChildren();

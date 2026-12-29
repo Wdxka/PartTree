@@ -81,7 +81,7 @@ namespace PartTree {
                 throw new InvalidDataException("GitHub 版本与文件清单校验不一致，已停止拉取。");
             GitRunner.Stamp(version.time);
             NasStore.CheckFiles(files);
-            if(files.Any(e=>!Store.Cad(e.p))||files.Sum(e=>e.size)>(1L<<41))
+            if(files.Any(e=>!Store.ProjectFile(e.p))||files.Sum(e=>e.size)>(1L<<41))
                 throw new InvalidDataException("GitHub 清单包含临时文件或超出项目容量。");
             if(cache.Count>=8)cache.Clear();
             return cache[reference]=new Head{oid=oid,version=version,files=files};

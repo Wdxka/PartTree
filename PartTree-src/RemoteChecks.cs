@@ -92,7 +92,7 @@ namespace PartTree {
             var catalog=Pack(remote.Browse(server));
             Require(catalog.Contains("\"projectId\":\"one\"")&&catalog.Contains("\"projectId\":\"two\""),"same names remain distinct by project ID");
             var preview=LocationPreview.Read(local,Path.Combine(work,"总成.sldasm"),None);
-            Require(preview.root==work&&preview.selected=="总成.sldasm"&&!preview.shared&&preview.parts==0&&preview.assemblies==1&&preview.drawings==1&&
+            Require(preview.root==work&&preview.selected=="总成.sldasm"&&!preview.shared&&preview.parts==0&&preview.assemblies==1&&preview.drawings==1&&preview.other==1&&
                 preview.children.Single()=="零件","CAD file locates its folder without scanning children or counting lock files");
             var childPreview=LocationPreview.Read(local,Path.Combine(work,"零件"),None);
             Require(childPreview.parent==work&&childPreview.parts==1&&childPreview.name=="零件","navigate from a nested part to the project root");
@@ -112,14 +112,14 @@ namespace PartTree {
             Require(limited.truncated&&limited.parts==LocationPreview.Limit,"large directory preview bounded to 500 entries");
             Require(Contents(work)==before,"locating a project did not change any original files");
             var folder=remote.Check(source,"",false,None);
-            Require(folder.key==original&&folder.ready&&folder.changed&&Changes(folder).Length==3&&folder.download==21,"ordinary folder matches the actual GitVault manifest");
+            Require(folder.key==original&&folder.ready&&folder.changed&&Changes(folder).Length==4&&folder.download==26,"ordinary folder matches the actual GitVault manifest");
             Require(Contents(work)==before&&Directory.GetFiles(Path.Combine(vault,"objects"),"*",SearchOption.AllDirectories).Length==0,"comparison creates no objects or share files");
             for(int n=0;n<5;n++)remote.Check(source,"",true,None);
-            Require(remote.Hashed==3,"five unchanged polls hash zero extra files");
+            Require(remote.Hashed==4,"five unchanged polls hash zero extra files");
             var alternate=new RemoteSources.Source{kind="folder",root=Folder("second-work")};
             Write(alternate.root,"装配体.SLDASM","assembly B");
             for(int n=0;n<4;n++){remote.Check(alternate,"",true,None);remote.Check(source,"",true,None);}
-            Require(remote.Hashed==4,"switching between two folders does not invalidate either hash cache");
+            Require(remote.Hashed==5,"switching between two folders does not invalidate either hash cache");
             var otherSession=new RemoteSources(new Store(Folder("other")),api.Api());
             Reject(()=>otherSession.Pull(folder.ticket,"",clone,None),"account cannot use a ticket from a different workspace");
             Reject(()=>remote.Pull(folder.ticket,"",work,None),"reject clone inside its source");
@@ -217,6 +217,39 @@ namespace PartTree {
             Reject(()=>remote.Check(source,key,true,None),"skip partial downloads, metadata and Git internals");
             source.root=work;
             Require(!remote.Check(source,key,false,None).changed,"reconnect without creating duplicate history");
+
+            var exchange=Folder("交换模型");
+            const string file="外壳.StEp";
+            Write(exchange,file,"ISO-10303-21;END-ISO-10303-21;");
+            var located=LocationPreview.Read(local,Path.Combine(exchange,file),None);
+            Require(located.root==exchange&&located.exchange==1&&located.sample==file&&located.other==0&&
+                ExplorerPicker.ExistingFolder(Path.Combine(exchange,file))==exchange,"pure STEP folder picker and preview");
+            var exchangeSource=new RemoteSources.Source{kind="folder",root=exchange};
+            var geometry=remote.Check(exchangeSource,"",false,None);
+            Require(Changes(geometry).Length==1&&geometry.ready,"a STEP-only directory can be cloned");
+            remote.Pull(geometry.ticket,"",clone,None);
+            var restoredStep=local.Restore(geometry.key,clone);
+            Require(File.ReadAllText(Path.Combine(restoredStep,file))==File.ReadAllText(Path.Combine(exchange,file)),
+                "exchange-only restore retains extension case and all bytes");
+            Write(exchange,"支架.STP","second");Write(exchange,"材料.xlsx","sheet");
+            Write(exchange,@"图纸\装配.pdf","layout");Write(exchange,"notes","");Write(exchange,"test.cmd","ignore");
+            var package=upstream.Snapshot(upstream.Register(exchange));
+            var testProject=Project("exchange",package);
+            index=Store.Json().Deserialize<GitVault.State>(git.Load());
+            index.projects=index.projects.Concat(new[]{testProject}).ToArray();
+            var nextIds=git.Save(Pack(index));
+            api.Point(git,"exchange",nextIds["exchange"]["R01"]);
+            exchangeSource.repo="team/cad";
+            var same=remote.Check(exchangeSource,geometry.key,false,None);
+            Require(same.key==package&&same.ready&&Changes(same).Length==4,"GitHub manifest and project attachments agree with local STEP folder");
+            var sharedPackage=publisher.Publish(upstream,git,"exchange","R01",package);
+            var fresh=publisher.Take(local,sharedPackage,clone);
+            Require(local.Snapshot(local.Register(fresh))==package&&File.Exists(Path.Combine(fresh,"notes"))&&
+                !File.Exists(Path.Combine(fresh,"test.cmd")),"NAS verified round trip with STEP, STP, XLSX, PDF and empty note");
+            foreach(var blocked in new[]{@".git\config",@"PartTree-v1\manifests\file.json","a.cmd","a.ps1","a.url","a.lnk","a.step.exe","~$a.xlsx"}){
+                var sample=new Store.Entry{p=blocked,h=new string('1',64),size=2};
+                Reject(()=>NasStore.CheckFiles(new List<Store.Entry>{sample}),"reject program, private folder or sidecar: "+blocked);
+            }
         }
         public static int Main() {
             Program.Home=Directory.CreateDirectory(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"remote-"+Guid.NewGuid().ToString("N"))).FullName;

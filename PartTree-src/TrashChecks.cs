@@ -67,7 +67,10 @@ namespace PartTree {
             var ids=git.Save(Pack(new {projects,current="keep",removedProjects=new string[0]}));
             FileIn(nas,"PartTree-v1/test.json","remote");FileIn(home,"sw-recovery/test.SLDPRT","backup");
             string peer=FileIn(home,"accounts/881/vault/projects.json","independent");
-            queue.SetRule("delete",nas,true);queue.SetRule("keep",nas,true);
+            var legacy=queue.Snapshot();
+            foreach(string id in new[]{"delete","keep"})
+                legacy.rules.Add(new NasOutbox.Rule{project=id,root=nas,cursor=1,anchor=ids[id]["R01"]});
+            Store.Atomic(Path.Combine(home,"nas-outbox.json"),Pack(legacy));
             queue.Enqueue(nas,"delete","S01",second,ids["delete"]["S01"]);
             queue.Enqueue(nas,"keep","R01",third,ids["keep"]["R01"]);
             GitHubLink.Set(home,"delete","org/discard");GitHubLink.Set(home,"keep","org/keep");

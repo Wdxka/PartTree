@@ -19,7 +19,7 @@ namespace PartTree {
             public string originOid {get;set;} public string originRecord {get;set;}
             public string[] parents {get;set;} public bool auto {get;set;} public string @base {get;set;}
         }
-        public class Branch { public string token {get;set;} public bool tracking {get;set;} public string id {get;set;} public string head {get;set;} public string name {get;set;} }
+        public class Branch { public bool draft {get;set;} public string token {get;set;} public bool tracking {get;set;} public string id {get;set;} public string head {get;set;} public string name {get;set;} }
         public class Code { public string p {get;set;} public string id {get;set;} public string code {get;set;} }
         public class Release {
             public string name {get;set;} public string @ref {get;set;} public string time {get;set;}
@@ -136,7 +136,7 @@ namespace PartTree {
         static Map References(Project p,Map ids) {
             var result=new Map();
             if(p!=null) {
-                foreach(var b in p.branches) result.Add(Head(b.id),GitRunner.Oid(ids[b.head]));
+                foreach(var b in p.branches.Where(b=>!b.draft)) result.Add(Head(b.id),GitRunner.Oid(ids[b.head]));
                 if(!result.ContainsKey("refs/heads/main")) throw new InvalidDataException("项目缺少主线。");
                 for(int i=0;i<p.releases.Length;i++) result.Add("refs/tags/"+Tag(i),GitRunner.Oid(ids[Tag(i)]));
             }
@@ -154,16 +154,17 @@ namespace PartTree {
             }
             return result;
         }
-        string MakeCommit(string dir,Commit c,Map ids) {
+        string MakeCommit(string dir,Commit c,Map ids,Store.UploadStage stage) {
             if(!Regex.IsMatch(c.id,@"\A[RS]\d+\z") || c.parents==null || c.parents.Length>2 || c.parents.Distinct().Count()!=c.parents.Length)
                 throw new InvalidDataException("版本号或父节点无效。");
-            var manifest=store.Manifest(c.key);
-            var a=GitRunner.Oid(git.Run(dir,"hash-object -w --stdin",manifest));
-            var b=GitRunner.Oid(git.Run(dir,"hash-object -w --stdin",Pack(c)));
-            var tree=GitRunner.Oid(git.Run(dir,"mktree","100644 blob "+a+"\tmanifest.json\n100644 blob "+b+"\tversion.json\n"));
+            var manifest=(stage==null?store:stage.content).Manifest(c.key);
+            var scratch=stage==null?null:stage.scratch;
+            var a=GitRunner.Oid(git.Run(dir,"hash-object -w --stdin",manifest,scratch:scratch));
+            var b=GitRunner.Oid(git.Run(dir,"hash-object -w --stdin",Pack(c),scratch:scratch));
+            var tree=GitRunner.Oid(git.Run(dir,"mktree","100644 blob "+a+"\tmanifest.json\n100644 blob "+b+"\tversion.json\n",scratch:scratch));
             var parents=String.Concat(c.parents.Select(id=>" -p "+GitRunner.Oid(ids[id])));
             string message=c.id+" · "+c.title.Replace('\0',' ')+"\n";
-            return GitRunner.Oid(git.Run(dir,"commit-tree "+tree+parents,message,c.user,c.time));
+            return GitRunner.Oid(git.Run(dir,"commit-tree "+tree+parents,message,c.user,c.time,scratch));
         }
         string MakeTag(string dir,Release tag,int n,Map ids) {
             string text="object "+GitRunner.Oid(ids[tag.@ref])+"\ntype commit\ntag "+Tag(n)+
@@ -218,6 +219,20 @@ namespace PartTree {
                 throw new IOException("既有分支的只读状态不能改写。");
             if(p.commits.Any(c=>c.auto&&tracked.Contains(c.b)))
                 throw new IOException("远端跟踪分支不允许自动记录工作目录。");
+            foreach(var b in p.branches.Where(x=>x.draft)) {
+                if(b.id=="main"||b.tracking||String.IsNullOrEmpty(b.token)||!p.commits.Any(c=>c.id==b.head)||
+                   p.commits.Any(c=>c.b==b.id)||old!=null&&old.branches.Any(x=>x.id==b.id&&!x.draft))
+                    throw new IOException("未上传的工作副本不能包含分支提交或替代已有分支。");
+            }
+            if(old!=null) {
+                if(p.commits.Skip(old.commits.Length).Any(c=>c.auto))
+                    throw new IOException("已停用自动记录。请核对文件后手动上传。");
+                foreach(var b in old.branches.Where(x=>x.draft)) {
+                    var after=p.branches.Single(x=>x.id==b.id);
+                    if(after.token!=b.token||after.draft!=(after.head==b.head))
+                        throw new IOException("工作副本只能在上传新版本时创建分支。");
+                }
+            }
             if(p.shareId!=null) {
                 Safe(p.shareId);
                 if(old==null&&(p.commits.Length!=1||p.commits[0].originOid==null||p.commits[0].b!="main"))
@@ -291,7 +306,8 @@ namespace PartTree {
                     bool ok;
                     if(r.checklist!=null&&r.checklist.TryGetValue(key,out ok)&&ok)continue;
                     string ext=key=="references"?".SLDASM":key=="drawing"?".SLDDRW":null;
-                    if(ext==null||!skip.Contains(key)||files.Any(f=>f.p.EndsWith(ext,StringComparison.OrdinalIgnoreCase)))
+                    if(ext==null||!skip.Contains(key)||files.Any(f=>f.p.EndsWith(ext,StringComparison.OrdinalIgnoreCase)||
+                        key=="drawing"&&(f.p.EndsWith(".dxf",StringComparison.OrdinalIgnoreCase)||f.p.EndsWith(".dwg",StringComparison.OrdinalIgnoreCase))))
                         throw new IOException("正式发布检查尚未完成。");
                 }
                 var codes=(p.codes??new Code[0]).GroupBy(x=>x.p,StringComparer.OrdinalIgnoreCase).ToDictionary(g=>g.Key,g=>g.Last(),StringComparer.OrdinalIgnoreCase);
@@ -305,7 +321,7 @@ namespace PartTree {
                 }
             }
         }
-        Change Prepare(Project old,Project p,Map ids) {
+        Change Prepare(Project old,Project p,Map ids,Store.UploadStage stage) {
             CheckOperator(old,p);
             string dir=DirectoryOf(p.id);
             var before=References(old,ids);
@@ -338,7 +354,7 @@ namespace PartTree {
                     if (cur.head!=tip) throw Drift();
                 }
             }
-            foreach(var c in p.commits.Skip(n)) ids.Add(c.id,MakeCommit(dir,c,ids));
+            foreach(var c in p.commits.Skip(n)) ids.Add(c.id,MakeCommit(dir,c,ids,stage));
             for(int i=labels;i<p.releases.Length;i++) {
                 if(old!=null && p.releases[i].@ref!=old.branches.Single(b=>b.id=="main").head)
                     throw new IOException("正式版只能从当前主线发布。");
@@ -382,7 +398,39 @@ namespace PartTree {
             File.Delete(pending);
         }
         public string Load(){Recover();return store.Load();}
-        public Index Save(string json) {
+        public Index Save(string json,bool fromDesktop=false) { return SaveCore(json,null,fromDesktop); }
+        // The UI sends the reviewed identity, not source paths or file bytes.
+        // Bind the transaction to the active worktree and its current parent.
+        // If the NAS rejects a transfer the old branch refs and index stay put.
+        internal delegate string Publisher(Store source,Project project,Commit commit,Map ids,List<Store.Entry> files);
+        internal Index Upload(string json,string project,string version,string token,string key,Publisher destination) {
+            var state=Parse(store.Load());
+            var old=Real(state)[Safe(project)];
+            var next=Real(Parse(json))[project];
+            var work=old.branches.Single(x=>x.id==old.work);
+            var branch=next.branches.Single(x=>x.id==work.id);
+            var c=next.commits.Last();
+            if(state.IsRemoved(project)||old.work!=next.work||work.id=="main"||work.tracking||work.token!=token||
+                String.IsNullOrEmpty(token)||branch.token!=token||branch.draft||branch.head!=version||
+                next.commits.Length!=old.commits.Length+1||c.id!=version||c.key!=key||c.b!=work.id||c.auto||
+                c.originOid!=null||c.parents==null||c.parents.FirstOrDefault()!=work.head||String.IsNullOrWhiteSpace(c.title))
+                throw new IOException("工作目录、版本或分支有变化，请重新检查。");
+            var parent=old.commits.Single(x=>x.id==work.head);
+            if(key==parent.key&&!parent.auto&&c.parents.Length==1)throw new IOException("文件没有变化，无需重复上传。");
+            if(next.releases.Length!=old.releases.Length||next.branches.Length!=old.branches.Length)
+                throw new IOException("上传不能同时发布正式版或修改其他分支。");
+            using(var stage=new Store.UploadStage(store,token)){
+                if(stage.content.Snapshot(token)!=key)throw new IOException("上传期间文件有变化，请重新核对后上传。");
+                return SaveCore(json,prepared=>{
+                    var ids=prepared.git[project];
+                    var repo=DirectoryOf(project);
+                    var files=ReadFiles(repo,ids[version],key,stage.scratch);
+                    if(destination!=null)destination(stage.content,next,c,ids,files);
+                    stage.Promote(key,repo);
+                },false,stage,project);
+            }
+        }
+        Index SaveCore(string json,Action<State> beforeApply,bool fromDesktop=false,Store.UploadStage stage=null,string project=null) {
             if(File.Exists(pending))throw new IOException("上次保存尚未完成。请重新启动 PartTree 以核对 Git 和本机索引。");
             string oldData=store.Load();
             var state=Parse(oldData);
@@ -408,12 +456,34 @@ namespace PartTree {
                 Project prev;
                 if(!old.TryGetValue(p.id,out prev))state.git.Add(p.id,new Map());
                 if(prev!=null&&Pack(prev)==Pack(p))continue;
-                var delta=Prepare(prev,p,state.git[p.id]);
+                if(fromDesktop&&prev!=null) {
+                    // Metadata saves, including scans and settings, cannot
+                    // turn a local worktree into a published branch. Imports
+                    // are handled separately from the active work directory.
+                    if(p.commits.Skip(prev.commits.Length).Any(c=>c.b==prev.work)||
+                       p.branches.Any(b=>!b.tracking&&!b.draft&&prev.branches.All(x=>x.id!=b.id)&&
+                           !p.commits.Skip(prev.commits.Length).Any(c=>c.b==b.id)))
+                        throw new IOException("请从工作目录手动上传变更后再创建分支。");
+                }
+                // The desktop index can carry metadata changes for another
+                // project (for example a review status read from the NAS).
+                // It may not include another project's Git update here.
+                bool other=stage!=null&&p.id!=project;
+                if(other&&(prev==null||p.commits.Length!=prev.commits.Length||p.releases.Length!=prev.releases.Length))
+                    throw new IOException("请逐个项目上传。");
+                var delta=Prepare(prev,p,state.git[p.id],other?null:stage);
+                if(other&&!Equal(delta.after,delta.before))throw new IOException("请逐个项目上传。");
                 if(!Equal(delta.after,delta.before))changes.Add(delta);
             }
             root["git"]=state.git;
             var nextData=Pack(root);
             if(changes.Count==0){store.Save(nextData);return state.git;}
+            // Git objects are still unreferenced. Publish the reviewed bytes
+            // and read the NAS record back before any local ref becomes visible.
+            if(beforeApply!=null){
+                requested.git=state.git;
+                beforeApply(requested);
+            }
             var intent=new Intent{oldHash=Hash(oldData),newData=nextData,changes=changes};
             Store.Atomic(pending,Pack(intent));
             try {
@@ -442,7 +512,7 @@ namespace PartTree {
                 parents.Add(id,oids.Skip(1).Select(x=>reverse[x]).ToArray());
             }
             if(parents.Count!=p.commits.Length||p.commits.Any(c=>!parents.ContainsKey(c.id)||!parents[c.id].SequenceEqual(c.parents)))throw Drift();
-            var heads=p.branches.ToDictionary(b=>b.id,b=>reverse[refs[Head(b.id)]]);
+            var heads=p.branches.Where(b=>!b.draft).ToDictionary(b=>b.id,b=>reverse[refs[Head(b.id)]]);
             return new { path=dir, parents, heads, refs, version=Version };
         }
         // Compare file identities in three complete snapshots. Git can find the
@@ -513,8 +583,8 @@ namespace PartTree {
             if(state.git[project][version]!=target) throw Drift();
             return target;
         }
-        List<Store.Entry> ReadFiles(string dir,string oid,string key) {
-            string body=git.Run(dir,"cat-file blob "+GitRunner.Oid(oid)+":manifest.json");
+        List<Store.Entry> ReadFiles(string dir,string oid,string key,string scratch=null) {
+            string body=git.Run(dir,"cat-file blob "+GitRunner.Oid(oid)+":manifest.json",scratch:scratch);
             if(Hash(body)!=key)throw new InvalidDataException("Git 版本清单校验失败。");
             return Store.Json().Deserialize<List<Store.Entry>>(body);
         }
