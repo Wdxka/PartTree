@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace PartTree {
     // Resolve the branch once and pin both metadata reads to that exact Git
@@ -16,9 +17,10 @@ namespace PartTree {
         }
         sealed class Reference { public Target @object {get;set;} }
         sealed class Target { public string type {get;set;} public string sha {get;set;} }
-        readonly Func<Func<string,int,byte[]>> connect;
+        internal delegate Func<string,int,byte[]> Connect(TransferProgress progress,CancellationToken stop);
+        readonly Connect connect;
         readonly Dictionary<string,Head> cache=new Dictionary<string,Head>();
-        public GitHubManifest(Func<Func<string,int,byte[]>> connect) { this.connect=connect; }
+        public GitHubManifest(Connect connect) { this.connect=connect; }
 
         public static string Branch(string value) {
             string branch=(value??"").Trim();
@@ -30,9 +32,9 @@ namespace PartTree {
         }
         sealed class ListedBranch { public string name {get;set;} public Target commit {get;set;} }
         internal sealed class BranchChoice { public string name,oid; }
-        public List<BranchChoice> Branches(string repo,System.Threading.CancellationToken stop) {
+        public List<BranchChoice> Branches(string repo,CancellationToken stop,TransferProgress progress=null) {
             var slug=GitHubLink.Slug(repo);
-            var get=connect();
+            var get=connect(progress,stop);
             var choices=new List<BranchChoice>();
             // Bound interactive browsing. A full ref can always be typed.
             for(int page=1;page<=5;page++) {
@@ -49,10 +51,10 @@ namespace PartTree {
             }
             return choices;
         }
-        public Head Read(string repo,string branch) {
+        public Head Read(string repo,string branch,TransferProgress progress=null,CancellationToken stop=default(CancellationToken)) {
             var slug=GitHubLink.Slug(repo);
             var reference="/repos/"+slug+"/git/ref/heads/"+String.Join("/",Branch(branch).Split('/').Select(x=>Uri.EscapeDataString(x)));
-            var get=connect();
+            var get=connect(progress,stop);
             string oid;
             try {
                 var target=Store.Json().Deserialize<Reference>(Program.Utf.GetString(get(reference,65536)));
@@ -87,8 +89,33 @@ namespace PartTree {
             return cache[reference]=new Head{oid=oid,version=version,files=files};
         }
 
-        internal static byte[] Get(string secret,string path,int limit) {
+        // Chunked responses have no Content-Length. Keep counting bytes and
+        // enforce the same upper bound without inventing a percentage.
+        internal static byte[] ReadBody(Stream stream,long length,int limit,string stage,TransferProgress progress,CancellationToken stop) {
+            if(length>limit)throw new InvalidDataException("GitHub 版本文件过大，已停止读取。");
+            if(progress!=null)progress.Received(stage,0,length);
+            using(var data=new MemoryStream()) {
+                var buffer=new byte[65536];
+                while(true) {
+                    stop.ThrowIfCancellationRequested();
+                    int count=stream.Read(buffer,0,buffer.Length);
+                    if(count==0)break;
+                    if(data.Length+count>limit)throw new InvalidDataException("GitHub 版本文件过大，已停止读取。");
+                    data.Write(buffer,0,count);
+                    if(progress!=null)progress.Received(stage,data.Length,length);
+                }
+                stop.ThrowIfCancellationRequested();
+                if(length>=0&&length!=data.Length)throw new IOException("GitHub 版本文件长度不符，请重新拉取对比。");
+                if(progress!=null)progress.Received(stage,data.Length,length,true);
+                return data.ToArray();
+            }
+        }
+        internal static byte[] Get(string secret,string path,int limit,TransferProgress progress,CancellationToken stop) {
+            stop.ThrowIfCancellationRequested();
             if(String.IsNullOrEmpty(secret))throw new IOException("读取 GitHub 版本需要重新登录。");
+            string stage=path.Contains("/contents/manifest.json?")?"下载 GitHub 文件清单":
+                path.Contains("/contents/version.json?")?"下载 GitHub 版本信息":"读取 GitHub 分支信息";
+            TransferProgress.Status(progress,stage);
             if((int)ServicePointManager.SecurityProtocol!=0)ServicePointManager.SecurityProtocol|=SecurityProtocolType.Tls12;
             var request=(HttpWebRequest)WebRequest.Create("https://api.github.com"+path);
             request.Method="GET";
@@ -103,14 +130,7 @@ namespace PartTree {
                 using(var response=(HttpWebResponse)request.GetResponse()) {
                     if(response.StatusCode!=HttpStatusCode.OK)throw new IOException("GitHub 未返回所选版本，请检查仓库地址。");
                     using(var stream=response.GetResponseStream())
-                    using(var data=new MemoryStream()) {
-                        int count;var buffer=new byte[65536];
-                        while((count=stream.Read(buffer,0,buffer.Length))>0) {
-                            if(data.Length+count>limit)throw new InvalidDataException("GitHub 版本文件过大，已停止读取。");
-                            data.Write(buffer,0,count);
-                        }
-                        return data.ToArray();
-                    }
+                        return ReadBody(stream,response.ContentLength,limit,stage,progress,stop);
                 }
             } catch(WebException ex) {
                 using(var response=ex.Response as HttpWebResponse) {

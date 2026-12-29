@@ -15,8 +15,8 @@ function loginPage(name='',problem=''){
  db=env=null;saved=query=filter=focusFile=selected=lastTime=err=reportKey=actionId='';versionOfView++;
  resetWorkChecks();codeFiles=[];draft=picking=resolutionDraft=incoming=null;gitCache.clear();
  Object.assign(meetingState,{project:'',left:'',right:'',q:'',op:'',kind:'',rows:[],ready:false});
- Object.assign(nasView,{queue:emptyQueue(),queueError:'',checking:false,sending:'',generation:-1,loading:false,last:'',error:'',rows:[],rejected:0,query:'',draft:null,request:nasView.request+1});
- for(const id of ['page','dialog','switcher','crumb','last','avatar','user','nav','toast'])$(id).replaceChildren();
+ Object.assign(nasView,{progress:null,queue:emptyQueue(),queueError:'',checking:false,sending:'',generation:-1,loading:false,last:'',error:'',rows:[],rejected:0,query:'',draft:null,request:nasView.request+1});
+ for(const id of ['transferShelf','page','dialog','switcher','crumb','last','avatar','user','nav','toast'])$(id).replaceChildren();
  $('toast').hidden=true;
  $('gate').innerHTML=`<div class="loginPanel"><div class="blueprint">
  <div class="brand">${document.querySelector('#rail .brand').innerHTML}</div>
@@ -139,10 +139,11 @@ async function feedbackRpc(cmd,data={}){
 async function syncReports(){
  if(!db||busy||backgroundSync||saving||watching||$('dialog').open||pending.size)return;
  backgroundSync=true;
+ const row=backgroundTransfer('同步反馈到 GitHub');
  try{
   const item=await feedbackRpc('feedbackSync');
   if(item&&item.state!=='queued')toast(item.state==='sent'?'反馈已同步到 GitHub · #'+item.number:'请在「我的反馈」中查看提交结果。')
- }finally{backgroundSync=false}
+ }finally{row.close();backgroundSync=false}
 }
 function beginFeedbackSync(){
  clearInterval(syncTimer);
@@ -172,7 +173,8 @@ async function communityAction(a,id){
    blocked.forEach(b=>b.disabled=true);
    $('formerr').textContent='';
    const button=dialog.querySelector('[data-act='+a+']');button.textContent=send?'提交中…':'保存中…';
-   const item=await feedbackRpc(a,{reportId:reportKey,type,title,detail});
+   const submit=()=>feedbackRpc(a,{reportId:reportKey,type,title,detail});
+   const item=send?await wait('提交反馈到 GitHub…',submit):await submit();
    if(!item)return;
    if(item.state==='draft'){closeModal();toast('草稿已保存到「我的反馈」。');return}
    return reportResult(item)

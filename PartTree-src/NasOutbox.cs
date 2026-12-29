@@ -84,7 +84,7 @@ namespace PartTree {
                 var d=Read();d.items.RemoveAll(i=>i.id==id);Save(d);return d;
             }
         }
-        public Data Send(NasStore target,GitVault git,string id){
+        public Data Send(NasStore target,GitVault git,string id,TransferProgress progress=null){
             Item item;
             lock(gate){
                 item=Read().items.SingleOrDefault(i=>i.id==id);
@@ -94,7 +94,7 @@ namespace PartTree {
                 if(!p.commits.Any(c=>c.id==item.version&&c.key==item.key)||s.git[item.project][item.version]!=item.oid)throw Invalid();
             }
             try {
-                target.Publish(store,git,item.project,item.version,item.key);
+                target.Publish(store,git,item.project,item.version,item.key,progress);
             } catch(Exception ex) {
                 lock(gate){
                     var d=Read();

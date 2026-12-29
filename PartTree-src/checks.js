@@ -800,6 +800,7 @@
   await action('settings');test($('work').options.length===1,'设置中也排除只读分支');closeModal();
   await fixtureRemote('delay');await action('remoteOpen');
   const cancelRemote=action('remoteRefresh');await until(()=>remoteRunning&&$('remoteProgress')&&!$('remoteProgress').hidden);
+  test(!!$('remoteProgress').querySelector('progress:indeterminate')&&!$('remoteProgress').textContent.includes('%'),'等候 GitHub 服务器时不虚构百分比');
   await action('cancel');await cancelRemote;
   test(!$('dialog').open&&!busy&&!remoteRunning&&tracked.commits.length===1,'可以取消手动检查，保留已拉取的工作版本并立即解除界面等待');
   await delay(550);
@@ -1091,6 +1092,7 @@
   await switchUser('design-beta');await action('nas');await until(()=>!nasView.loading);
   const approvedId=nasView.rows.find(x=>x.record.oid===approvedOid).id;
   await action('nasFetch',approvedId);
+  if(!nasView.fetch?.view?.fetch)throw Error('收取预览未就绪。'+$('dialog').innerText+' '+$('toast').innerText);
   test(nasView.fetch?.view?.fetch?.steps.length===2&&!nasView.rows.some(x=>x.record.version==='S05'),'回传审核结果只收取共享过的甲方版本，跳过私有整理节点');
   await action('nasFetchOK');
   const accepted=current();
@@ -1134,6 +1136,7 @@
   await action('commit');$('title').value='上壳加工用 STEP';$('uploadBranch').value='加工图';$('uploadTarget').value='nas';$('uploadTarget').onchange();
   await rpc('nasOffline');
   denied=false;try{await action('onlyCommit')}catch(e){denied=e.message.includes('NAS')}
+  test(!busy&&$('busy').hidden&&!$('taskProgress').childElementCount&&!$('title').disabled&&!$('dialog').querySelector('[data-act=onlyCommit]').disabled,'断网上传失败清除进度，恢复表单重试');
   test(denied&&work().draft&&$('title').value==='上壳加工用 STEP'&&proj().commits.length===1&&localDiff().changes.length===1&&Object.keys((await loadLog(proj())).heads).join()==='main'&&!nasView.queue.items.length,'NAS 上传失败不建分支、不增版、不排队，保留待上传项和说明');
   test(JSON.stringify(await exchange('stats'))===JSON.stringify(beforeStep),'NAS 失败未残留暂存目录、文件对象、清单或未关联的 Git 对象');
   await rpc('nasOnline');await action('onlyCommit');
@@ -1171,7 +1174,104 @@
   await action('remoteCompare');await action('remoteConfirm');closeModal();
   const stepCopy=await rpc('files',refOf(current()));
   test(stepCopy.length===2&&stepCopy.some(x=>x.p==='导出\\上壳.StEp')&&(await rpc('inspect',{token:work().token,key:current().key})).key===current().key,'独立接收方拉取 STEP 后目录、内容和 Git 清单逐项一致');
-  await switchUser('test-member');
+  // Pause actual IO at an intermediate byte count, including uploads inside
+  // <dialog> and queue work that must survive navigation without blocking.
+  const observeTransfer=async (pass,runTask,selector,name,check)=>{
+   await fixtureRemote('observe',pass);
+   let failure=null;
+   const transfer=runTask().catch(e=>{failure=e});
+   try{
+    await until(()=>failure||document.querySelector(selector+' .meter-note')?.textContent.includes(pass)&&
+     document.querySelector(selector+' .meter-path')?.textContent.includes('底座精加工.step')&&document.querySelector(selector+' .meter-file progress')?.value>=60);
+    if(failure)throw failure;
+    const host=document.querySelector(selector),bar=host.querySelector('progress'),rect=bar.getBoundingClientRect();
+    const text=host.innerText,center=document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+    test(bar.value>0&&bar.value<100&&text.includes(bar.value+'%')&&text.includes('底座精加工.step')&&text.includes('4.00 MB')&&!!bar.getAttribute('aria-label'),name+' 显示实际中间进度、当前文件和容量');
+    test(rect.width>150&&rect.height>=5&&host.contains(center)&&host.scrollWidth===host.clientWidth,name+' 进度条可见且没有被弹窗遮挡');
+    const fileBar=host.querySelector('.meter-file progress');
+    test(text.includes('本批')&&text.includes('当前')&&fileBar.value>=60&&fileBar.value<65&&
+     fileBar.getAttribute('aria-label').includes(pass)&&(selector==='#transferShelf'||fileBar.getBoundingClientRect().width>150),
+     name+' 当前文件进度与本批进度分开显示');
+    $('toast').hidden=true;await screen('transfer-'+name);
+    if(check)await check(host)
+   }finally{await fixtureRemote('resume');await transfer}
+   if(failure)throw failure;
+   test($('busy').hidden&&!$('transferShelf').childElementCount&&!remoteRunning&&!busy,name+' 操作结束清理进度并恢复交互')
+  };
+  await switchUser('step-maker');await until(()=>!watching&&!!localDiff());
+  await exchange('large');await observeTransfer('读取文件',()=>scan(false),'#transferShelf','inspect');
+  test(work().head==='S02'&&!!localDiff(),'手工检查进度只读取文件，不创建版本');
+  await action('commit');
+  $('title').value='底座加工用 STEP';$('uploadTarget').value='nas';$('uploadTarget').onchange();
+  await observeTransfer('上传文件',()=>action('onlyCommit'),'#dialog #taskProgress','upload',async()=>{
+   test($('dialog').getAttribute('aria-busy')==='true'&&$('dialog').querySelector('[data-act=onlyCommit]').disabled,'传输中禁止重复上传');
+   const before=$('taskProgress').innerText;
+   receiveTransfer(-1,{stage:'不应显示'});
+   test($('taskProgress').innerText===before,'过期请求不覆盖当前进度')
+  });
+  const largeOid=oidOf(current());
+  test(work().head==='S03'&&!localDiff()&&branch('main').head==='R01','可见上传结束后仅工作分支前进');
+  await action('nas');await until(()=>!nasView.loading);
+  const sharedLarge=nasView.rows.find(x=>x.record.oid===largeOid);
+  await action('nasShare');
+  await observeTransfer('核对 NAS 已有内容',()=>action('nasSend'),'#transferShelf','queue',async()=>{
+   test(!busy&&!!nasView.sending,'队列核对重复内容时不阻塞工作区');
+   await action('nasPending');
+   test($('queueProgress').querySelector('progress')?.value>0&&$('queueProgress').textContent.includes('S03'),'待传队列窗口能看到活动版本的进度');
+   closeModal();await action('tree');
+   test(!!$('transferShelf').querySelector('progress'),'切换页面仍显示后台传输');
+   const secondary=backgroundTransfer('自动拉取','跟踪分支');
+   try{
+    const path='加工&装配'.repeat(48)+'<零件>.step';
+    secondary.update({stage:'下载并校验项目文件',action:'下载文件',index:2,count:3,bytes:120,length:400,total:1024,done:100,file:path});
+    await until(()=>$('transferShelf').childElementCount===2);
+    const host=$('transferShelf').lastElementChild,shown=host.querySelector('.meter-path');
+    test(host.scrollWidth===host.clientWidth&&shown.scrollWidth>shown.clientWidth&&shown.textContent===path&&shown.firstElementChild.title===path&&
+     host.querySelector('progress').value===9&&$('transferShelf').firstElementChild.textContent.includes('S03'),'并发进度互不覆盖，长路径作为文本显示并保留完整提示');
+    secondary.update({stage:'收取空文件',action:'校验',index:2,count:2,bytes:0,length:0,total:0,done:1,file:'空.txt'});
+    test(host.querySelector('progress').value===50&&host.querySelector('.meter-file').hidden&&!host.textContent.includes('NaN'),'空文件按数量显示，不显示无意义的文件进度');
+    secondary.update({stage:'下载 GitHub 文件清单',unit:'bytes',done:65536,total:0});
+    test(!!host.querySelector('progress:indeterminate')&&host.innerText.includes('已接收 64.0 KB')&&!host.innerText.includes('%'),'未知长度的 GitHub 清单只显示实际已读字节');
+    secondary.update({stage:'下载 GitHub 文件清单',unit:'bytes',done:65536,total:131072});
+    test(host.querySelector('progress').value===50&&host.innerText.includes('64.0 KB / 128.0 KB'),'有长度的 GitHub 清单显示字节百分比');
+    secondary.update({stage:'推送 Git 对象',unit:'objects',done:3,total:10});
+    test(host.querySelector('progress').value===30&&host.innerText.includes('3 / 10 个对象')&&!host.innerText.includes('KB'),'Git 推送只按实际对象计数')
+   }finally{secondary.close()}
+   await action('nasPending');
+   test($('dialog').querySelector('[data-act=nasRecheck]').disabled,'上传进行中不能重复读取队列');
+  });
+  test($('dialog').open&&$('queueProgress').hidden&&$('dialog').innerText.includes('没有待传版本')&&!$('dialog').querySelector('[data-act=nasRecheck]').disabled,'队列完成后刷新列表并恢复操作');
+  closeModal();
+  await action('nas');await until(()=>!nasView.loading);
+  await observeTransfer('下载文件',()=>action('nasTake',sharedLarge.id),'#taskProgress','take');
+  test($('dialog').textContent.includes('已取出 S03'),'NAS 副本下载进度结束后显示取出位置');closeModal();
+  await action('tree');await observeTransfer('复制文件',()=>action('copy'),'#taskProgress','copy');closeModal();
+  await switchUser('step-reader');
+  const initialStep=work().head;
+  await action('remoteOpen');await action('remoteAutoOn');await action('remoteAutoYes');closeModal();
+  await observeTransfer('版本 1/1 · 下载文件',()=>remoteTick(proj()),'#transferShelf','automatic',async()=>{
+   test(!busy&&remoteRunning&&!remoteRunning.manual,'已开启的自动拉取在后台显示文件进度');
+   await action('remoteOpen');
+   test($('remoteProgress').querySelector('progress')?.value>0&&!!$('dialog').querySelector('[data-act=remoteAbort]'),'自动拉取时可展开远端面板查看进度并取消')
+  });
+  test($('remoteProgress').hidden&&remoteBase(proj()).originOid===largeOid&&work().head===initialStep&&branch('main').head===initialStep,
+   '后台下载完成仅更新只读分支并刷新打开的面板');
+  closeModal();
+  await switchUser('transfer-reader');await rpc('narrow');skin({...presets[2],font:16});await delay(170);
+  const compareLarge=async()=>{
+   await action('remoteConnect');$('remoteRoot').value=nasFixture.shared;await action('remoteBrowse');selectOrigin(largeOid);
+   await action('remoteCompare')
+  };
+  await compareLarge();const priorProjects=db.projects.length;
+  await observeTransfer('下载文件',()=>action('remoteConfirm'),'#remoteProgress','cancel',async()=>{
+   test(!$('dialog').querySelector('[data-act=cancel]').disabled,'远端下载时可取消');
+   await action('cancel')
+  });
+  test(!$('dialog').open&&db.projects.length===priorProjects,'取消单个大文件下载不增加分支或项目');
+  await compareLarge();
+  await observeTransfer('校验下载结果',()=>action('remoteConfirm'),'#remoteProgress','download');
+  test(db.projects.length===priorProjects+1&&current().key===sharedLarge.record.key,'取消后可重新拉取且清单保持一致');
+  closeModal();await rpc('wide');await switchUser('test-member');
   test(errors.length===0,'未捕获界面错误检查');
   await report(true)
  }catch(e){await report(false,e)}

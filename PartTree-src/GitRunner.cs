@@ -36,19 +36,39 @@ namespace PartTree {
         }
         // Direct URL, no upstream or tracking refs. A wildcard matching no
         // branches/tags is allowed. Atomic push rejects a conflicting batch.
-        public string RunRemote(string dir,string remote,string user,bool push) {
+        public string RunRemote(string dir,string remote,string user,bool push,TransferProgress progress=null) {
             var url=GitHubLink.Normalize(remote);
             var options="";
             if(url.StartsWith("https://",StringComparison.Ordinal)) {
                 options="-c credential.helper= -c credential.helper=manager -c http.sslBackend=schannel -c http.followRedirects=false ";
                 if(!String.IsNullOrEmpty(user))options+="-c credential.username="+GitHubLink.Account(user)+" ";
             }
-            var command=push ? "push --atomic --no-follow-tags -- "+url+
+            var command=push ? "push --progress --atomic --no-follow-tags -- "+url+
                 " refs/heads/main:refs/heads/main refs/heads/work/*:refs/heads/work/* refs/tags/release/*:refs/tags/release/*"
                 : "ls-remote --refs --heads --tags -- "+url;
-            return RunCore(dir,options+command,null,null,null,false);
+            return RunCore(dir,options+command,null,null,null,false,null,progress);
         }
-        string RunCore(string dir,string args,string input,string author,string time,bool local,string scratch=null) {
+        // Parse only known Git counters under LC_ALL=C. Server text and URLs
+        // stay out of the WebView, even if a remote prints progress-like lines.
+        static readonly Regex GitCounter=new Regex(@"^(Counting|Compressing|Writing) objects:\s+\d+%\s+\((\d{1,9})/(\d{1,9})\)");
+        static async Task<string> ReadPush(StreamReader reader,TransferProgress progress) {
+            string line,last=null;bool rejected=false;
+            var clock=Stopwatch.StartNew();
+            while((line=await reader.ReadLineAsync().ConfigureAwait(false))!=null) {
+                if(line.Contains("[rejected]")||line.Contains("[remote rejected]"))rejected=true;
+                var counter=GitCounter.Match(line);
+                if(!counter.Success)continue;
+                var key=counter.Groups[1].Value;
+                int done=Int32.Parse(counter.Groups[2].Value),total=Int32.Parse(counter.Groups[3].Value);
+                if(total<1||done>total||last==key&&clock.ElapsedMilliseconds<125&&done!=total)continue;
+                last=key;clock.Restart();
+                string title=key=="Counting"?"统计 Git 对象":key=="Compressing"?"压缩 Git 对象":"推送 Git 对象";
+                progress.Report(new TransferProgress.Update{stage=title,unit="objects",done=done,total=total});
+                if(key=="Writing"&&done==total)TransferProgress.Status(progress,"等待 GitHub 确认分支和标签");
+            }
+            return rejected?"[rejected]":"";
+        }
+        string RunCore(string dir,string args,string input,string author,string time,bool local,string scratch=null,TransferProgress progress=null) {
             if (exe==null) throw new IOException("未找到 Git for Windows。请安装到标准目录后重启客户端。");
             var si = new ProcessStartInfo(exe,"-c core.hooksPath=NUL -c gc.auto=0 -c commit.gpgSign=false -c core.autocrlf=false -c i18n.commitEncoding=UTF-8 "+args) {
                 WorkingDirectory=dir, UseShellExecute=false, CreateNoWindow=true,
@@ -79,7 +99,7 @@ namespace PartTree {
             }
             using (var child=Process.Start(si)) {
                 var output=child.StandardOutput.ReadToEndAsync();
-                var errors=child.StandardError.ReadToEndAsync();
+                var errors=progress==null?child.StandardError.ReadToEndAsync():ReadPush(child.StandardError,progress);
                 var feed=Task.Run(delegate {
                     try {
                         if(input!=null) {

@@ -25,10 +25,18 @@ function queueStatus(){
 async function queueCall(cmd,data={}){
  const n=nasView,generation=n.generation;
  if(n.checking||n.sending)throw Error('正在处理共享队列，请稍候。');
+ const item=cmd==='nasUpload'&&n.queue.items.find(x=>x.id===data.item);
  if(cmd==='nasUpload')n.sending=data.item;else n.checking=true;
+ const context=item?item.name+' · '+item.version:'';
+ const row=item?backgroundTransfer('准备共享到 NAS',context):null;
+ const report=row?update=>{
+  if(generation!==n.generation||n.sending!==data.item)return;
+  row.update(update);n.progress={update,context};
+  if($('dialog').open)showTransfer($('queueProgress'),update,context)
+ }:null;
  queueStatus();
  try{
-  const result=await rpc(cmd,{...data,generation});
+  const result=await rpc(cmd,{...data,generation},report);
   if(generation!==n.generation||!env)throw Error('账号或共享地址已变更，请重新操作。');
   n.queue=result;n.queueError='';
   return result
@@ -36,7 +44,12 @@ async function queueCall(cmd,data={}){
   if(generation===n.generation&&cmd==='nasQueue')n.queueError=e.message;
   throw e
  }finally{
-  if(generation===n.generation){n.checking=false;n.sending='';if(env)queueStatus()}
+  row?.close();
+  if(generation===n.generation){
+   n.checking=false;n.sending='';n.progress=null;
+   if(env)queueStatus();
+   if(env&&item&&$('dialog').open&&$('queueProgress'))pendingDialog()
+  }
  }
 }
 function pendingDialog(){
@@ -48,7 +61,9 @@ function pendingDialog(){
   ${i.error?'<span class="error">上次失败　'+esc(i.error)+'</span>':''}
   ${canEdit?'<div class="row">'+(active?btn('nasRetry',legacyQueued(i)?'确认上传':'立即重试','refresh','small',i.id):'')+btn('nasDrop','取消待传','','small danger',i.id)+'</div>':''}</div>`
  }).join('');
- modal('NAS 待传队列',`<p class="hint">只向确认过的地址发送。恢复项目并切回相应地址后继续，每个刷新周期尝试一个已确认的版本。旧自动版本需手动确认上传。取消待传会保留本地版本及已共享文件。</p>${n.queueError?'<p class="error">'+esc(n.queueError)+'</p>':''}${items||empty('没有待传版本')}`,btn('nasRecheck','重新读取','refresh')+btn('cancel','完成','','primary'))
+ modal('NAS 待传队列',`<div id="queueProgress" hidden></div><p class="hint">只向确认过的地址发送。恢复项目并切回相应地址后继续，每个刷新周期尝试一个已确认的版本。旧自动版本需手动确认上传。取消待传会保留本地版本及已共享文件。</p>${n.queueError?'<p class="error">'+esc(n.queueError)+'</p>':''}${items||empty('没有待传版本')}`,btn('nasRecheck','重新读取','refresh')+btn('cancel','完成','','primary'));
+ $('dialog').querySelector('[data-act=nasRecheck]').disabled=!!n.sending||n.checking;
+ if(n.progress)showTransfer($('queueProgress'),n.progress.update,n.progress.context)
 }
 async function uploadItem(item){
  const n=nasView;
@@ -110,6 +125,7 @@ async function reloadNas(timed=false){
  if(!env.nas)return;
  if(nasView.loading||nasView.sending)return;
  const generation=nasView.generation,request=++nasView.request;
+ const row=timed?null:backgroundTransfer('读取 NAS 共享列表',nasName());
  nasView.loading=true;nasList();
  try{
   const result=await rpc('nasList',{poll:timed&&!nasView.error?'yes':'no',generation});
@@ -117,7 +133,10 @@ async function reloadNas(timed=false){
   nasView.rows=result.rows.sort((a,b)=>Date.parse(b.record.time)-Date.parse(a.record.time));
   nasView.last=new Date().toLocaleTimeString('zh-CN',{hour12:false});nasView.error='';nasView.rejected=result.rejected;
  }catch(e){if(generation===nasView.generation&&request===nasView.request)nasView.error=e.message}
- finally{if(generation===nasView.generation&&request===nasView.request){nasView.loading=false;nasList();if(page!=='nas')$('refresh').disabled=false}}
+ finally{
+  row?.close();
+  if(generation===nasView.generation&&request===nasView.request){nasView.loading=false;nasList();if(page!=='nas')$('refresh').disabled=false}
+ }
 }
 function nasPage(){
  if(!env.nas){
@@ -214,7 +233,7 @@ async function nasAction(a,id){
  if(a==='nasTake'){
   const row=nasView.rows.find(x=>x.id===id);
   if(!row)throw Error('请先刷新版本列表。');
-  const path=await wait('正在从 NAS 取出并校验副本…',()=>rpc('nasTake',{sharedId:id,generation:nasView.generation}));
+  const path=await wait('正在从 NAS 取出并校验副本…',progress=>rpc('nasTake',{sharedId:id,generation:nasView.generation},progress));
   if(path)modal('已取出 '+row.record.version,'<div class="note">'+esc(path)+'</div><p class="hint">文件已按共享清单校验。请先核对装配体和工程图的外部引用。</p>',btn('cancel','完成','','primary'))
  }
 }
@@ -244,7 +263,7 @@ async function receiveBranch(){
  const p=proj(),draft=incoming,name=required('incomingName');
  if(!draft||draft.generation!==nasView.generation||p.id!==draft.project)throw Error('项目或地址已变化，请重新选择。');
  if(p.branches.some(b=>b.name.toLowerCase()===name.toLowerCase()))throw Error('分支名称已存在。');
- const result=await wait('正在核对本机基准、取出并校验新分支…',()=>rpc('nasAdopt',draft));
+ const result=await wait('正在核对本机基准、取出并校验新分支…',progress=>rpc('nasAdopt',draft,progress));
  if(!result)return;
  const {record:r,snapshot,path,token}=result;
  if(r.baseKey!==byId(draft.basis).key||r.key!==snapshot.key||!snapshot.changes.length)throw Error('清单与来源不一致，已停止创建分支。');
@@ -302,7 +321,7 @@ async function confirmFetch(){
   const result=await rpc('remotePull',{request:job.request,ticket:v.ticket,previous:v.previous});
   if(!remoteLive(job))return;
   if(!fetchValid(d)||nasView.fetch!==d||result.view.info.record!==v.info.record)throw Error('项目或 NAS 已变化，未保存版本。');
-  job.applying=true;
+  applyingRemote(job);
   const {node}=applyFetched(d.p,result.view);
   await persist({localOnly:true});return node
  });

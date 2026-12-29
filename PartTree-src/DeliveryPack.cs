@@ -4,17 +4,12 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 
 namespace PartTree {
     // Re-create the ZIP only from a verified release tag, its Git manifest and
     // the immutable object store. No source path comes from the WebView.
     internal static class DeliveryPack {
-        static string Digest(Stream source) {
-            using (var hash=SHA256.Create())
-                return BitConverter.ToString(hash.ComputeHash(source)).Replace("-","").ToLowerInvariant();
-        }
         internal static string Cell(string text) {
             var value=(text??"").Replace('\r',' ').Replace('\n',' ').Replace('\t',' ');
             var first=value.TrimStart().TrimStart('\uFEFF').TrimStart();
@@ -27,21 +22,24 @@ namespace PartTree {
                 output.Write(data,0,data.Length);
             expected.Add(name,Program.Hash(data));
         }
-        static void Verify(string file,Dictionary<string,string> expected) {
+        static void Verify(string file,Dictionary<string,string> expected,TransferProgress progress) {
             using(var stream=File.OpenRead(file))
             using(var zip=new ZipArchive(stream,ZipArchiveMode.Read,false,Encoding.UTF8)) {
+                var batch=new TransferProgress.Batch(progress,"回读校验交付包",zip.Entries.Sum(e=>e.Length),zip.Entries.Count);
                 foreach(var entry in zip.Entries) {
+                    batch.Start(entry.FullName,entry.Length);
                     string sha;
                     using(var bytes=entry.Open()) {
-                        if(!expected.TryGetValue(entry.FullName,out sha)||Digest(bytes)!=sha)
+                        if(!expected.TryGetValue(entry.FullName,out sha)||TransferProgress.Digest(bytes,batch.Pass("校验文件"))!=sha)
                             throw new InvalidDataException("交付包回读校验失败，未生成正式文件。"+entry.FullName);
                     }
                     expected.Remove(entry.FullName);
                 }
                 if(expected.Count!=0)throw new InvalidDataException("交付包缺少文件。");
+                batch.Finish();
             }
         }
-        public static object Create(Store store, GitVault git,string project,int index,string version,string key,string target) {
+        public static object Create(Store store, GitVault git,string project,int index,string version,string key,string target,TransferProgress progress=null) {
             var folder=store.OutputFolder(target);
             var state=Store.Json().Deserialize<GitVault.State>(store.Load());
             var p=state.projects.Single(x=>!x.demo&&x.id==project);
@@ -64,7 +62,9 @@ namespace PartTree {
                 using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
                     owned=true;
                     using(var zip=new ZipArchive(output,ZipArchiveMode.Create,true,Encoding.UTF8)) {
+                        var batch=new TransferProgress.Batch(progress,"导出 ZIP 交付包",entries);
                         foreach(var f in entries) {
+                            batch.Start(f);
                             var src=store.ObjectPath(f.h);
                             var zipPath="CAD/"+f.p.Replace('\\','/');
                             var info=new FileInfo(src);
@@ -72,7 +72,7 @@ namespace PartTree {
                                 throw new InvalidDataException("存档缺失或文件大小异常，已停止交付。"+f.p);
                             using(var input=File.OpenRead(src))
                             using(var bytes=zip.CreateEntry(zipPath,CompressionLevel.Fastest).Open())
-                                input.CopyTo(bytes,131072);
+                                TransferProgress.Copy(input,bytes,batch.Pass("压缩文件"));
                             expected.Add(zipPath,f.h);
                             GitVault.Code item;
                             if(!codes.TryGetValue(f.p,out item)){
@@ -85,6 +85,7 @@ namespace PartTree {
                             csv.AppendLine(String.Join(",",Cell(f.p),kind,Cell(item.id),Cell(item.code),
                                 f.size.ToString(CultureInfo.InvariantCulture),Cell(f.h)));
                         }
+                        batch.Finish();
                         Text(zip,expected,"文件清单.csv",csv.ToString());
                         Text(zip,expected,"manifest.json",Store.Json().Serialize(new {
                             format="PartTree.Delivery.1",project=p.name,release=release.name,release.stage,version,commit=oid,
@@ -100,9 +101,14 @@ namespace PartTree {
                     }
                     output.Flush(true);
                 }
-                Verify(temp,expected);
+                Verify(temp,expected,progress);
                 string sha;
-                using(var input=File.OpenRead(temp))sha=Digest(input);
+                using(var input=File.OpenRead(temp)){
+                    var final=new TransferProgress.Batch(progress,"计算交付包校验值",input.Length,1);
+                    final.Start(name,input.Length);
+                    sha=TransferProgress.Digest(input,final.Pass("计算 SHA-256"));
+                    final.Finish();
+                }
                 long length=new FileInfo(temp).Length;
                 File.Move(temp,dest);owned=false;
                 return new { path=dest,bytes=length,sha256=sha,count=entries.Count,oid,history };

@@ -30,7 +30,7 @@ namespace PartTree {
             NasStore.CheckFiles(result);
             return result;
         }
-        public static GitVault.Comparison WorkComparison(Store store,GitVault git,string project,string version,string main,string token) {
+        public static GitVault.Comparison WorkComparison(Store store,GitVault git,string project,string version,string main,string token,TransferProgress progress=null) {
             var state=Store.Json().Deserialize<GitVault.State>(store.Load());
             var p=state.projects.SingleOrDefault(x=>x.id==project&&!x.demo);
             if(p==null||state.IsRemoved(project))throw new IOException("请打开本机项目。");
@@ -41,27 +41,27 @@ namespace PartTree {
                 throw new IOException("请选择一个已收取的只读版本。");
             var diff=git.ComparePair(project,main,version);
             if(diff.ancestor==version)throw new IOException("当前工作分支已包含这个版本，无需再次合并。");
-            if(!store.Matches(token,p.commits.Single(c=>c.id==main).key))
+            if(!store.Matches(token,p.commits.Single(c=>c.id==main).key,progress))
                 throw new IOException("工作目录还有未记录的修改。请先在版本历史中上传变更，再合并。");
             return diff;
         }
         public static object Create(Store store,GitVault git,string project,string version,string main,string ancestor,
-                string review,string choicesJson,string dest,string token=null) {
+                string review,string choicesJson,string dest,string token=null,TransferProgress progress=null) {
             var state=Store.Json().Deserialize<GitVault.State>(store.Load());
             var p=state.projects.Single(x=>x.id==project&&!x.demo);
             bool work=token!=null;
             if(!work&&!p.reviews.Any(x=>x.id==review&&x.@ref==version&&x.status=="待审核"))
                 throw new IOException("原送审记录已变化，请重新审核。");
-            var diff=work?WorkComparison(store,git,project,version,main,token):git.Compare(project,version);
+            var diff=work?WorkComparison(store,git,project,version,main,token,progress):git.Compare(project,version);
             if(diff.main!=main||diff.ancestor!=ancestor)throw new IOException("主线或共同版本已变化，请重新对比。");
             var choices=Store.Json().Deserialize<Dictionary<string,string>>(choicesJson);
             var left=git.Files(project,main,p.commits.Single(x=>x.id==main).key);
             var right=git.Files(project,version,p.commits.Single(x=>x.id==version).key);
             var files=Select(left,right,diff.rows,choices,work);
-            var path=store.Restore(null,dest,files);
+            var path=store.Restore(null,dest,files,progress:progress,stage:"生成合并工作副本");
             string reference="";
             try {
-                if(choices.Values.Contains("manual"))reference=store.Restore(null,dest,right);
+                if(choices.Values.Contains("manual"))reference=store.Restore(null,dest,right,progress:progress,stage:"生成对照副本");
                 return new { path, reference, token=store.Register(path), count=files.Count };
             } catch(Exception ex) { throw new IOException("未建立分支。请保留已取出的副本 "+path+"。"+ex.Message); }
         }

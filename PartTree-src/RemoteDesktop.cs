@@ -25,7 +25,7 @@ namespace PartTree {
             var read=account.ManifestReader();
             if(Program.Testing){
                 if(remoteFixture==null)remoteFixture=new RemoteFixture();
-                read=()=>remoteFixture.Get;
+                read=(progress,stop)=>remoteFixture.Get;
             }
             remotes=new RemoteSources(store,new GitHubManifest(read));
             gitVault.VerifiedImport=remotes.VerifiedImport;
@@ -73,20 +73,8 @@ namespace PartTree {
             var stop=readingRemote=new CancellationTokenSource();
             bool draining=false;
             var heartbeat=Stopwatch.StartNew();
-            var throttle=Stopwatch.StartNew();
-            string last="";
-            var request=Str(msg,"request");
-            Action<string,long,long> report=(stage,done,total)=>{
-                if(throttle.ElapsedMilliseconds<220&&last!=""&&total>0)return;
-                throttle.Restart();last=stage;
-                if(exiting||IsDisposed||stop.IsCancellationRequested||!IsHandleCreated)return;
-                BeginInvoke((Action)(()=>{
-                    if(stop!=readingRemote||exiting||IsDisposed||web.CoreWebView2==null)return;
-                    heartbeat.Restart();
-                    web.CoreWebView2.PostWebMessageAsJson(Store.Json().Serialize(new {remoteProgress=new {request,stage,done,total}}));
-                }));
-            };
-            service.Progress=report;
+            var progress=ProgressFor(msg,()=>readingRemote==stop&&!stop.IsCancellationRequested,heartbeat);
+            service.Progress=progress;
             try {
                 string previous=Str(msg,"previous");
                 if(cmd=="remotePull") {
@@ -114,10 +102,10 @@ namespace PartTree {
                     if(service!=remotes)throw new IOException("登录账号已切换，请重新对比。");
                     stop.Token.ThrowIfCancellationRequested();
                     if(dest==null)return new {view};
-                    report("创建本机工作副本",0,0);
+                    TransferProgress.Status(progress,"创建本机工作副本");
                     return await Disk(()=>{
                         stop.Token.ThrowIfCancellationRequested();
-                        string path=local.Restore(view.key,dest,null,null,stop.Token);
+                        string path=local.Restore(view.key,dest,null,null,stop.Token,progress,"创建本机工作副本");
                         return new {view,path,token=local.Register(path)};
                     });
                 }
@@ -149,7 +137,7 @@ namespace PartTree {
             } catch(OperationCanceledException) { throw new IOException("已取消远端操作，已保存的版本保持不变。"); }
             finally {
                 if(!draining) {
-                    service.Progress=delegate {};
+                    service.Progress=null;
                     if(readingRemote==stop)readingRemote=null;
                     stop.Cancel();stop.Dispose();
                 }

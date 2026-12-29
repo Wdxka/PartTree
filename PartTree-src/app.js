@@ -37,10 +37,17 @@ const size=n=>n<1024?n+' B':n>=1048576?(n/1048576).toFixed(2)+' MB':Math.max(1,M
 const colors=['#367bec','#119784','#9762d4','#d8872e','#d1577a','#347eaa'];
 const presets=['#225cba','#0f776c','#f2a654'].map((accent,i)=>({format:'PartTree.Skin.1',accent,background:['#e5edf7','#d7ebe5','#202935'][i],mode:['light','light','dark'][i],font:[14,14,13][i],density:['standard','relaxed','compact'][i]}));
 let db, env, page='tree',selected='',filter='',focusFile='',query='',bookmarkOnly=false,err='',lastTime='',seq=0,pending=new Map(),busy=false,toastTimer,versionOfView=0,codeFiles=[],watching=false,collabBusy=false,collabLast=0;
-const rpc=(cmd,data={})=>new Promise((resolve,reject)=>{const id=++seq;pending.set(id,{resolve,reject});window.chrome.webview.postMessage({...data,cmd,id})});
+const rpc=(cmd,data={},progress=null)=>new Promise((resolve,reject)=>{
+ const id=++seq;
+ if(data.request&&cmd.startsWith('remote'))progress=update=>remoteProgress(data.request,update);
+ pending.set(id,{resolve,reject,progress});
+ try{window.chrome.webview.postMessage({...data,cmd,id,meter:progress?'yes':'no'})}
+ catch(e){pending.delete(id);reject(e)}
+});
+const receiveTransfer=(id,data)=>pending.get(id)?.progress?.(data);
 window.chrome.webview.addEventListener('message',e=>{
  if(e.data.openRemote){run(()=>openRemoteNotice(e.data.openRemote));return}
- if(e.data.remoteProgress){remoteProgress(e.data.remoteProgress);return}
+ if(e.data.transfer){receiveTransfer(e.data.id,e.data.transfer);return}
  if(e.data.swState){receiveSw(e.data.swState);return}
  if(e.data.authStage){loginProgress(e.data.authStage,e.data.seconds);return}
  const {id,error,result,tick}=e.data;
@@ -64,11 +71,22 @@ function warn(ex){console.error(ex);const msg=ex?.message||String(ex);if($('dial
 async function run(fn){try{return await fn()}catch(e){warn(e)}}
 async function wait(text,fn){
  if(busy) throw Error('正在处理其他操作，请稍等。');
- busy=true;$('busy').hidden=false;$('busy').querySelector('span').textContent=text;
- const d=$('dialog'),controls=d.open?[...d.querySelectorAll('button:enabled')]:[];
+ busy=true;
+ const overlay=$('busy'),meter=$('taskProgress'),d=$('dialog');
+ const controls=d.open?[...d.querySelectorAll('button:enabled,input:enabled,select:enabled,textarea:enabled')]:[];
  controls.forEach(el=>el.disabled=true);
- if(d.open)d.setAttribute('aria-busy','true');
- try{return await fn()} finally{busy=false;$('busy').hidden=true;controls.forEach(el=>el.disabled=false);d.removeAttribute('aria-busy')}
+ // A modal dialog is in the browser's top layer. Put the progress view
+ // inside it, otherwise a long upload can be hidden behind its own form.
+ if(d.open){d.setAttribute('aria-busy','true');d.append(overlay)}
+ overlay.hidden=false;
+ try{
+  showTransfer(meter,{stage:text});
+  return await fn(update=>showTransfer(meter,update))
+ }finally{
+  busy=false;overlay.hidden=true;meter.replaceChildren();
+  if(overlay.parentElement!==document.body)document.body.append(overlay);
+  controls.forEach(el=>el.disabled=false);d.removeAttribute('aria-busy')
+ }
 }
 function modal(title,body,actions=''){
  if($('dialog').open)closeModal();
@@ -155,12 +173,12 @@ async function githubSettings(){
   <div class="note">CAD 文件本体继续由 NAS 管理，本功能不会上传 SolidWorks 文件。</div>`,btn('cancel','取消')+btn('githubCheck','测试远端')+btn('githubSave','保存地址')+btn('githubPush','保存并推送','','primary'));
  $('githubRemote').value=info.remote||'';
 }
-async function persist({localOnly=false,upload=null}={}){
+async function persist({localOnly=false,upload=null,progress=null}={}){
  if(saving)throw Error('正在保存，请稍后再试。');
  saving=true;
  const value=JSON.stringify(db);
  try{
-  db.git=upload?await rpc('uploadWork',{value,...upload}):await rpc('save',{value});saved=JSON.stringify(db);if(!localOnly)queueCollabPublish();
+  db.git=upload?await rpc('uploadWork',{value,...upload},progress):await rpc('save',{value});saved=JSON.stringify(db);if(!localOnly)queueCollabPublish();
   const p=proj(),log=p&&gitCache.get(p.id);
   if(p&&!p.demo&&(!log||Object.keys(log.parents).length!==p.commits.length||Object.keys(log.refs).length!==publishedBranches(p).length+p.releases.length)){
    try{await loadLog(p)}catch(e){err=e.message;warn(e)}
@@ -640,15 +658,16 @@ async function scan(background){
  if(p.demo){render();toast('示例项目已刷新');return}
  const b=work(),last=byId(b.head);
  watching=true;
+ const row=background?null:backgroundTransfer('读取 Git 历史',p.name);
  try{
   if(!background)await loadLog(p);
-  const data=await rpc('inspect',{token:b.token,key:last.key,background:background?'yes':'no'});
+  const data=await rpc('inspect',{token:b.token,key:last.key,background:background?'yes':'no'},row?.update);
   if(data.deferred||!db||p!==proj()||b!==work()||b.head!==last.id||saving||$('dialog').open)return;
   lastWatchError=0;err='';lastTime=new Date().toLocaleTimeString('zh-CN',{hour12:false});
   const changed=rememberWork(data);
   if(changed||!background)toast(data.changes?.length?data.changes.length+' 项变更待上传，尚未创建版本。':'工作目录与 '+last.id+' 一致。')
  }catch(e){err=e.message;lastWatchError=Date.now();if(!background)warn(e)}
- finally{watching=false;if(proj())updateStatus()}
+ finally{row?.close();watching=false;if(proj())updateStatus()}
 }
 let picking=null,actionId='',draft=null;
 async function pick(fixture=''){
@@ -669,8 +688,9 @@ async function activate(id){
 async function importOK(){
  const name=required(),auto=$('auto').checked,a=picking;
  closeModal();
- await wait('正在校验文件并建立初始快照…',async()=>{
-  const data=await rpc('capture',{token:a.token,key:''});
+ await wait('正在校验文件并建立初始快照…',async progress=>{
+  const data=await rpc('capture',{token:a.token,key:''},progress);
+  progress({stage:'建立初始版本和 Git 索引'});
   const p={id:uid(),collabId:stableCollabId(name),name,auto,demo:false,owner:env.user,codePattern:'',work:'a',codes:[],branches:[{id:'main',name:'主线',head:'R01'},{...a,name:'个人设计',id:'a',draft:true,head:'R01',base:'R01'}],commits:[{...data,id:'R01',title:'导入初始项目文件',user:env.user,time:now(),b:'main',parents:[]}],reviews:[],releases:[]};
   codeChanges(p,data.changes);db.projects.push(p);await activate(p.id);toast('已保存初始版本，收录 '+data.count+' 个文件。')
  })
@@ -683,12 +703,12 @@ async function beginCommit(){
  let ref=last;
  while(ref?.auto&&ref.b===b.id)ref=byId(ref.parents[0]);
  if(!ref)throw Error('找不到分支基准，请检查历史。');
- let diff=p.demo?{key:uid(),changes:[{p:p.files[1].p,op:'修改'}],count:7,bytes:last.bytes}:await wait('正在读取工作目录并比对版本…',()=>rpc('inspect',{token:b.token,key:ref.key}));
+ let diff=p.demo?{key:uid(),changes:[{p:p.files[1].p,op:'修改'}],count:7,bytes:last.bytes}:await wait('正在读取工作目录并比对版本…',progress=>rpc('inspect',{token:b.token,key:ref.key},progress));
  if(!p.demo&&ref!==last&&!diff.changes.length&&diff.key!==last.key){
   // A legacy automatic tip can itself be reverted to a previous manual
   // version. Compare the disk against that tip so the revert can be uploaded.
   ref=last;
-  diff=await wait('正在核对旧版小版本…',()=>rpc('inspect',{token:b.token,key:last.key}))
+  diff=await wait('正在核对旧版小版本…',progress=>rpc('inspect',{token:b.token,key:last.key},progress))
  }
  if(!p.demo&&ref===last)rememberWork(diff);
  if(!diff.changes.length&&!(b.resolution?.work&&!b.resolution.completed)){toast('工作目录与上次上传一致，无需重复上传。');return}
@@ -741,7 +761,7 @@ async function commitOK(apply){
  const p=proj(),b=work();
  if(!draft||p.id!==draft.project||draft.b!==b.id||b.head!==draft.head)throw Error('工作分支已改变，请重新提交。');
  if(!p.demo){
-  const fresh=await wait('正在复核上传前的文件状态…',()=>rpc('inspect',{token:b.token,key:byId(draft.base).key}));
+  const fresh=await wait('正在复核上传前的文件状态…',progress=>rpc('inspect',{token:b.token,key:byId(draft.base).key},progress));
   if(draft.base===b.head)rememberWork(fresh);
   if(fresh.key!==draft.data.key){
    draft.data=fresh;drawDraft();$('changeVerification').value='pending';if($('resolutionCheck'))$('resolutionCheck').checked=false;
@@ -777,7 +797,7 @@ async function commitOK(apply){
  }
  const remote=destination==='nas';
  const upload=p.demo?null:{...refOf(c),token:b.token,destination,address:draft.address,generation:draft.generation};
- await wait(remote?'正在上传并校验 NAS 版本…':'正在校验并写入本机版本库…',()=>persist({upload,localOnly:!apply}));
+ await wait(remote?'正在上传并校验 NAS 版本…':'正在校验并写入本机版本库…',progress=>persist({upload,localOnly:!apply,progress}));
  workChanges.delete(oldKey);if(remote)nasView.last='';
  draft=null;closeModal();resetView();render();
  toast((p.demo?'已保存 ':remote?'已上传至 NAS 和本机库 ':'已上传至本机库 ')+c.id+(apply?'，已提交审核':''))
@@ -786,7 +806,7 @@ async function newBranch(){
  const name=required(),p=proj(),c=current();
  if(p.branches.some(b=>b.name.toLowerCase()===name.toLowerCase()))throw Error('分支名称已存在。');
  closeModal();
- const copy=p.demo?{}:await wait('正在取出工作副本…',()=>rpc('copy',{...refOf(c),branch:'yes'}));
+ const copy=p.demo?{}:await wait('正在取出工作副本…',progress=>rpc('copy',{...refOf(c),branch:'yes'},progress));
  if(!copy)return;
  const id=uid();
  const base=c.b==='main'?c.id:branch(c.b).head===c.id?branch(c.b).base:(p.commits.slice().reverse().find(m=>m.b==='main'&&m.parents.includes(c.id))?.id||c.base||branch(c.b).initialBase||branch(c.b).base);
@@ -939,7 +959,7 @@ async function action(a,id){
   $('formerr').textContent='远端连接成功，发现 '+check.heads+' 个分支引用和 '+check.tags+' 个正式版标签。';break;
  }
  case 'githubPush':{
-  const p=proj();await rpc('githubSet',{project:p.id,remote:$('githubRemote').value});closeModal();await wait('正在推送 GitHub 分支和标签…',()=>rpc('githubPush',{project:p.id}));toast('GitHub 分支和正式版标签已同步。');break;
+  const p=proj();await rpc('githubSet',{project:p.id,remote:$('githubRemote').value});closeModal();await wait('正在推送 GitHub 分支和标签…',progress=>rpc('githubPush',{project:p.id},progress));toast('GitHub 分支和正式版标签已同步。');break;
  }
  case 'switchWork':modal('切换工作目录','<p class="hint">未上传的文件仍在各自目录。首次上传后建立分支，主线通过审核更新。</p>'+p.branches.slice(1).filter(b=>!b.tracking).map(b=>{const s=branchWorkStatus(p,b);return `<button data-act="activateWork" data-id="${esc(b.id)}" class="option ${b.id===p.work?'chosen':''}"><div class="grow"><b>${esc(b.name)}　·　${esc(b.head)}${b.draft?' · 未建分支':''}</b><small>${esc(b.path||'示例分支')}　·　${s.count} 个本地版本</small><small>${s.stale?'主线已更新':'基于当前主线'}${s.pending?' · 待审核 '+s.pending+' 项':''}${s.autos?' · 待整理 '+s.autos+' 个':''}</small></div>${icon(b.id===p.work?'ok':'right')}</button>`}).join(''),btn('cancel','取消'));break;
  case 'activateWork':if(!branch(id)||branch(id).tracking||id==='main')throw Error('请选择本机工作分支。');p.work=id;await persist();closeModal();resetView();render();break;
@@ -972,7 +992,7 @@ async function action(a,id){
  case 'showExisting':closeModal();resetView();selected=id;render();break;
  case 'show':resetView();selected=id;render();$('list')?.querySelector('.sel')?.scrollIntoView({block:'nearest'});break;
  case 'copy':{
-  const v=await wait('正在校验并取出文件…',()=>rpc('copy',refOf(c)));
+  const v=await wait('正在校验并取出文件…',progress=>rpc('copy',refOf(c),progress));
   if(v)modal('已取出 '+c.id+' 的副本','<div class="note">'+esc(v.path)+'</div><p class="hint">目录结构已保留。请在 SolidWorks 中核对装配体和工程图的外部引用。</p>',btn('cancel','完成','','primary'));
   break
  }

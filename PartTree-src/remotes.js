@@ -14,6 +14,7 @@ const remoteName=s=>s.kind==='share'?'PartTree 共享项目':'普通 CAD 文件�
 const remoteAutoText='自动拉取到只读分支';
 const remoteStamp=t=>t&&!isNaN(Date.parse(t))?fmt(t):'';
 function resetRemotes(){
+ remoteRunning?.row?.close();
  remoteViews=new WeakMap();remoteSession++;nasView.fetch=null;remoteRunning=remoteForm=null;remotePolling=false
 }
 function remoteLabel(p){
@@ -46,12 +47,27 @@ function remoteAlert(p,text){
  rpc('remoteNotify',{message,project:p.id}).catch(()=>{})
 }
 const remotePanelVisible=p=>$('dialog').open&&$('remoteCurrent')?.dataset.project===p.id&&proj()===p;
-function remoteProgress({request,stage,done,total}){
+function remoteProgress(request,update){
  const job=remoteRunning;
  if(!job||request!==job.request||job.cancelled||job.session!==remoteSession)return;
- job.progress=stage+(total?'　'+Math.min(100,Math.floor(100*done/total))+'% · '+size(done)+' / '+size(total):'…');
- if((job.panel?.isConnected||job.p&&remotePanelVisible(job.p))&&$('remoteProgress')){
-  $('remoteProgress').textContent=job.progress;$('remoteProgress').hidden=false
+ job.progress=update;job.row?.update(update);
+ if(job.panel?.isConnected||job.p&&remotePanelVisible(job.p)){
+  const host=$('remoteProgress');
+  if(!host)return;
+  // Keep the meter above the scroll area, even when the user confirmed
+  // from the bottom of a long file list. The cancel action stays visible.
+  if(host.parentElement!==$('dialog'))$('dialog').querySelector('.dhead').after(host);
+  showTransfer(host,update)
+ }
+}
+function applyingRemote(job){
+ job.applying=true;
+ remoteProgress(job.request,{stage:'更新本机版本记录'});
+ if(job.panel?.isConnected||job.p&&remotePanelVisible(job.p)){
+  $('dialog').querySelectorAll('[data-act=cancel],[data-act=remoteAbort]').forEach(button=>{
+   if(job.controls&&!job.controls.includes(button))job.controls.push(button);
+   button.disabled=true
+  })
  }
 }
 function remoteClose(){
@@ -66,6 +82,7 @@ async function remoteJob(p,label,manual,fn){
  if(remoteRunning)throw Error('正在'+remoteRunning.label+'，请稍后再试。');
  const job=remoteRunning={label,manual,session:remoteSession,p,cancelled:false,request:uid()};
  const state=p&&remoteView(p);
+ if(!manual&&label.includes('下载'))job.row=backgroundTransfer('正在自动拉取',p?.name||'');
  if(state){state.working=label.includes('下载')?'拉取中':'检查中';remoteBadge()}
  if(manual){
   const panel=job.panel=$('dialog').querySelector('.remote-panel');
@@ -79,13 +96,13 @@ async function remoteJob(p,label,manual,fn){
    else if(!$('dialog').querySelector('.actions [data-act=remotePullOlder]')){
     job.stop=document.createElement('button');job.stop.dataset.act='cancel';job.stop.textContent='取消操作';$('dialog').querySelector('.actions').prepend(job.stop)
    }
-   $('remoteProgress').textContent=label+'…';
-   $('remoteProgress').hidden=false
+   remoteProgress(job.request,{stage:label+'…'})
   }
  }
  try{return await fn(job)}
  catch(e){if(!job.cancelled)throw e}
  finally{
+  job.row?.close();
   if(remoteRunning===job)remoteRunning=null;
   if(state)state.working='';
   if(job.panel?.isConnected){
@@ -100,7 +117,7 @@ async function remoteJob(p,label,manual,fn){
  }
 }
 const remoteLive=job=>job.session===remoteSession&&!job.cancelled&&!!env&&!!db;
-function remoteFrame(content){return '<div class="remote-panel"><div id="remoteProgress" role="status" hidden></div>'+content+'</div>'}
+function remoteFrame(content){return '<div class="remote-panel"><div id="remoteProgress" hidden></div>'+content+'</div>'}
 function remoteKindTab(k,active,title,caption){
  return `<button type="button" data-act="remoteKind" data-id="${k}" aria-pressed="${k===active}">${icon(k==='share'?'nas':'file')}<span><b>${title}</b><small>${caption}</small></span>${k===active?icon('ok'):''}</button>`
 }
@@ -387,7 +404,7 @@ function remotePanel(p){
  modal('远端仓库',remoteFrame(body),btn('cancel',apply?'稍后':'关闭')+btn('remoteRefresh','拉取对比','refresh',apply?'':'primary')+(apply?btn('remotePull','拉取更新','copy','primary'):''));
  if(v&&!state.error)remoteRows(v);
  if(active){
-  $('remoteProgress').hidden=false;$('remoteProgress').textContent=remoteRunning.progress||remoteRunning.label+'…';
+  remoteProgress(remoteRunning.request,remoteRunning.progress||{stage:remoteRunning.label+'…'});
   $('dialog').querySelectorAll('button:not([data-act=cancel])').forEach(b=>b.disabled=true);
   if(!remoteRunning.manual&&!remoteRunning.applying)$('dialog').querySelector('.actions').insertAdjacentHTML('beforeend',btn('remoteAbort','取消本次操作','close'))
  }
@@ -462,7 +479,7 @@ async function remoteConfirm(){
   const payload=v.changed?await rpc('remotePull',{request:job.request,ticket:v.ticket,previous:v.previous}):{view:v};
   if(!payload||!remoteLive(job))return;
   if(p&&(!remoteSafe(p,d.r,v.previous)||p!==proj()))throw Error('本机项目已切换，请重新对比。');
-  job.applying=true;
+  applyingRemote(job);
   const data=payload.view,stamp=now();
   let project=p,tracking;
   if(!p){
@@ -500,7 +517,7 @@ async function remoteReceive(p,manual){
     state.result=null;state.error='检查期间本机状态已变化，请重新拉取对比。';return
    }
    if(payload.view.key!==v.key||!remoteTrack(p))throw Error('远端版本已变化，请重新对比。');
-   job.applying=true;
+   applyingRemote(job);
    let created;
    if(payload.view.fetch){
     const b=attachShared(p,payload.view,remoteTrack(p));

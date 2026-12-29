@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="2196" viewBox="0 0 1280 2196" font-family="Microsoft YaHei UI,Microsoft YaHei,Noto Sans CJK SC,PingFang SC,sans-serif" role="img" aria-labelledby="title desc">
-<title id="title">PartTree 0.11.0 使用流程图</title>
+<title id="title">PartTree 0.12.0 使用流程图</title>
 <desc id="desc">登录后新建或绑定本机项目，选择 NAS 来源，核对清单，拉取至本机。共享路线分叉时暂停自动拉取。本机修改仅提醒，上传成功后创建分支。收取同事的分支，合并到新副本，上传送审。负责人审核后单独发布。</desc>
 <defs>
 <marker id="a526F8E" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse" orient="auto"><path d="M1 1 L10 6 L1 11" stroke="#526F8E" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></marker>
@@ -12,7 +12,7 @@
 <g transform="translate(54 41)"><path d="M0 15 32 0l32 15-32 15Z" fill="#93C8FF"/><path d="m0 26 32 15 32-15m-64 12 32 15 32-15" stroke="#76AFFF" stroke-width="6" fill="none" stroke-linejoin="round"/></g>
 <text x="144" y="74" text-anchor="start" font-size="43" font-weight="700" fill="#FFFFFF">PartTree  使用流程图</text>
 <text x="146" y="110" text-anchor="start" font-size="22" font-weight="400" fill="#C4D8EE">从选择 SolidWorks 工程到发布交付包</text>
-<text x="1220" y="61" text-anchor="end" font-size="28" font-weight="700" fill="#FFFFFF">0.11.0</text>
+<text x="1220" y="61" text-anchor="end" font-size="28" font-weight="700" fill="#FFFFFF">0.12.0</text>
 <text x="1220" y="104" text-anchor="end" font-size="21" font-weight="400" fill="#CADCF0">先用自己的 GitHub 账号登录</text>
 <rect x="30" y="168" width="1220" height="618" rx="22" fill="#FFFFFF" stroke="#DBE5F0" stroke-width="1.7"/>
 <text x="64" y="221" text-anchor="start" font-size="31" font-weight="700" fill="#205BC2">01</text>
@@ -164,5 +164,5 @@
 <text x="71" y="1988" text-anchor="start" font-size="21" font-weight="400" fill="#405970">模型、引用、工程图、BOM</text>
 <text x="71" y="2020" text-anchor="start" font-size="21" font-weight="400" fill="#405970">以及项目负责人确认的范围</text>
 <text x="64" y="2172" text-anchor="start" font-size="22" font-weight="400" fill="#405970">GitHub 保存版本清单，NAS 提供项目文件。本机工作副本用于实际设计。</text>
-<text x="1216" y="2172" text-anchor="end" font-size="21" font-weight="700" fill="#205BC2">PartTree  /  0.11.0</text>
+<text x="1216" y="2172" text-anchor="end" font-size="21" font-weight="700" fill="#205BC2">PartTree  /  0.12.0</text>
 </svg>

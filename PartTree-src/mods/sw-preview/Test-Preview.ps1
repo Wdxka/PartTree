@@ -53,7 +53,7 @@ try {
     # Verify binary branch exchange, including a modify/delete conflict, in
     # two local repositories before launching the viewer on the same inputs.
     $check = Join-Path $work.FullName 'SyncChecks.exe'
-    $sources = 'Store','GitRunner','GitVault','GitHubLink','Bootstrap','NasStore','SharedGraph','SharedFetch',
+    $sources = 'Store','TransferProgress','GitRunner','GitVault','GitHubLink','Bootstrap','NasStore','SharedGraph','SharedFetch',
         'NasSettings','NasOutbox','NasProbe','LegacyImport','GitHubManifest','RemoteSources','LocationPreview',
         'ExplorerPicker','Resolution','SyncChecks' | ForEach-Object { Join-Path $src "$_.cs" }
     & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /r:System.Web.Extensions.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /main:PartTree.SyncChecks "/out:$check" @sources

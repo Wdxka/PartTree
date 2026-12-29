@@ -108,17 +108,8 @@ function removedProjectList(selectedId,notice=''){
  if(selectedId)Array.from($('removedProjects').querySelectorAll('[data-act=projectRestore]')).find(b=>b.dataset.id===selectedId)?.focus()
 }
 
-// The WebView modal sits above the global busy layer. Keep a status message
-// inside the dialog while a large history is checked or cleaned.
-async function waitTrash(text,fn){
- const status=document.createElement('div');
- status.setAttribute('role','status');status.className='trash-busy';
- status.textContent=text;$('dialog').append(status);
- try{return await wait(text,fn)}finally{status.remove()}
-}
-
 async function confirmTrash(id,all){
- const info=await waitTrash('正在核对本机版本、共用文件和待传队列…',()=>rpc('trashPreview',{project:all?'':id,all:all?'yes':'no'}));
+ const info=await wait('正在核对本机版本、共用文件和待传队列…',()=>rpc('trashPreview',{project:all?'':id,all:all?'yes':'no'}));
  const records=info.ids.map(key=>db.projects.find(p=>p.id===key&&projectRemoved(key)));
  if(records.some(p=>!p)||!records.length||records.length!==(all?removedProjectCount():1)||(!all&&id!==records[0].id))
   throw Error('项目列表已变更，请重新打开 PartTree。');
@@ -140,7 +131,7 @@ async function confirmTrash(id,all){
   if(!confirmed()||button.disabled)return;
   control.disabled=true;
   try{
-   const result=await waitTrash('正在清理本机项目存档…',()=>rpc('trashCommit',{ticket:info.ticket,confirmation:all?'清空':'yes'}));
+   const result=await wait('正在清理本机项目存档…',()=>rpc('trashCommit',{ticket:info.ticket,confirmation:all?'清空':'yes'}));
    const removed=new Set(result.ids);
    for(const p of db.projects.filter(x=>removed.has(x.id))){
     if(db.git)delete db.git[p.id];
@@ -165,7 +156,7 @@ async function confirmTrash(id,all){
 }
 
 async function retryTrash(){
- const cleared=await waitTrash('正在清理剩余存档…',()=>rpc('trashRetry'));
+ const cleared=await wait('正在清理剩余存档…',()=>rpc('trashRetry'));
  env.trashCleaning=!cleared;
  if(!proj())render();
  removedProjectList('',cleared?'已完成本机存档清理。':'')

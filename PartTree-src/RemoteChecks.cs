@@ -57,7 +57,7 @@ namespace PartTree {
                 if(bytes.Length>limit)throw new Exception("Unbounded response");
                 return bytes;
             }
-            public GitHubManifest Api(){return new GitHubManifest(()=>Get);}
+            public GitHubManifest Api(){return new GitHubManifest((progress,stop)=>Get);}
         }
         static GitVault.Project Project(string id,string key) {
             var c=new GitVault.Commit{id="R01",key=key,title="初始设计",user="designer",b="main",time="2026-05-11T01:00:00.000Z",parents=new string[0]};
@@ -69,7 +69,35 @@ namespace PartTree {
         static object[] Changes(RemoteSources.Result v) {
             return Store.Json().Deserialize<Snapshot>(Pack(v.snapshot)).changes;
         }
+        static void DownloadProgress(){
+            var body=new byte[196608];
+            new Random(47).NextBytes(body);
+            var frames=new List<TransferProgress.Update>();
+            var meter=new TransferProgress(frames.Add,0);
+            const string label="下载 GitHub 文件清单";
+            Func<int,int,byte[]> read=(length,limit)=>{
+                frames.Clear();
+                using(var data=new MemoryStream(body))
+                    return GitHubManifest.ReadBody(data,length,limit,label,meter,None);
+            };
+            Require(read(body.Length,body.Length).SequenceEqual(body)&&frames.All(x=>x.total==body.Length&&x.unit=="bytes")&&
+                frames.Any(x=>x.done>0&&x.done<x.total)&&frames.Last().done==body.Length&&frames.Last().complete,
+                "known GitHub response size, real intermediate bytes and completed body");
+            Require(read(-1,body.Length).SequenceEqual(body)&&frames.All(x=>x.total==0)&&frames.Last().done==body.Length,
+                "chunked GitHub response reports bytes without a fabricated denominator");
+            Reject(()=>read(-1,body.Length-1),"chunked response still subject to the metadata size cap");
+            Reject(()=>read(body.Length+1,body.Length+1),"truncated GitHub download rejected");
+            Require(!frames.Any(x=>x.complete),"truncated download never signaled completion");
+            frames.Clear();
+            using(var stop=new CancellationTokenSource())
+            using(var data=new MemoryStream(body)){
+                var cancel=new TransferProgress(x=>{frames.Add(x);if(x.done>0)stop.Cancel();},0);
+                Reject(()=>GitHubManifest.ReadBody(data,body.Length,body.Length,label,cancel,stop.Token),"cancel during a GitHub metadata download");
+                Require(data.Position<body.Length&&frames.All(x=>!x.complete),"cancellation stops the next read");
+            }
+        }
         static void Run() {
+            DownloadProgress();
             string server=Folder("NAS"),work=Folder("机械设计"),clone=Folder("downloads"),vault=Folder("local"),origin=Folder("origin");
             var local=new Store(vault);var upstream=new Store(origin);var git=new GitVault(origin,upstream);
             var publisher=new NasStore(server);

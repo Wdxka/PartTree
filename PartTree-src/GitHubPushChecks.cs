@@ -1,4 +1,4 @@
-// Standalone console test. Compile with Store, GitHubLink, GitVault and GitRunner
+// Standalone console test. Compile with Store, TransferProgress, GitHubLink, GitVault and GitRunner
 // plus System.Web.Extensions.dll in a new directory, without Bootstrap.cs.
 using System;
 using System.IO;
@@ -56,7 +56,13 @@ namespace PartTree {
             GitHubLink.Set(root,"p",url);
             Assert(GitHubLink.Get(root,"p")==url,"link not saved");
             Assert(Store.Json().Serialize(vault.CheckRemote("p",url)).Contains("\"heads\":0"),"empty");
-            vault.PushRemote("p",url);
+            var updates=new List<TransferProgress.Update>();
+            var meter=new TransferProgress(updates.Add);
+            vault.PushRemote("p",url,meter);
+            Assert(updates.Exists(x=>x.unit=="objects"&&x.total>0&&x.done<=x.total)&&
+                   updates.TrueForAll(x=>!x.stage.Contains("https:")&&!x.stage.Contains("synthetic")&&x.file==null),
+                   "Expected Git object counters without URLs or raw server text");
+            Console.WriteLine("PASS Git push reports real object counts");
             Assert(git.Run(local,"show-ref")==git.Run(remote,"show-ref"),"main only");
             Console.WriteLine("PASS empty remote, initial main");
             p.branches=new[]{p.branches[0],new GitVault.Branch{id="dev",head="R01"}};
@@ -72,7 +78,7 @@ namespace PartTree {
             git.Run(remote,"update-ref refs/tags/release/0001 refs/heads/main");
             git.Run(remote,"update-ref -d refs/heads/work/dev");
             var conflict=git.Run(remote,"show-ref");
-            try {vault.PushRemote("p",url);throw new Exception("tag replaced");}
+            try {vault.PushRemote("p",url,meter);throw new Exception("tag replaced");}
             catch(IOException ex){Assert(ex.Message.Contains("拒绝"),ex.Message);}
             Assert(git.Run(remote,"show-ref")==conflict,"non-atomic push");
             git.Run(remote,"update-ref refs/tags/release/0001 "+git.Run(local,"rev-parse refs/tags/release/0001"));

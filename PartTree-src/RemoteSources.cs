@@ -14,33 +14,32 @@ namespace PartTree {
         }
         // Only create verified, content-addressed objects. An interrupted pull
         // may leave reusable objects, never a partial version or a modified CAD.
-        internal void ImportRemote(List<Entry> files,string key,Func<Entry,string> locate,CancellationToken stop,Action<string,long,long> progress,
-                HashSet<string> verified=null) {
+        internal void ImportRemote(List<Entry> files,string key,Func<Entry,string> locate,CancellationToken stop,TransferProgress progress,
+                HashSet<string> verified=null,TransferProgress.Batch history=null) {
             NasStore.CheckFiles(files);
             var body=Json().Serialize(files);
             if(Program.Hash(Program.Utf.GetBytes(body))!=key)throw new InvalidDataException("远端文件清单校验失败。");
             // A large assembly can share nearly all parts across dozens of
             // revisions. Reuse only objects verified in this single transfer.
             var unique=files.GroupBy(f=>f.h).Select(g=>g.First()).Where(e=>verified==null||!verified.Contains(e.h)).ToList();
-            long total=unique.Sum(x=>x.size),done=0;
+            var batch=history??new TransferProgress.Batch(progress,"下载并校验项目文件",unique);
             foreach(var e in unique) {
                 stop.ThrowIfCancellationRequested();
+                batch.Start(e);
                 var dst=ObjectPath(e.h);
                 if(File.Exists(dst)) {
-                    string hash=RemoteSources.Copy(dst,e,null,stop,n=>progress("校验本机存档",done+n,total));
+                    string hash=RemoteSources.Copy(dst,e,null,stop,batch.Pass("校验本机存档"));
                     if(hash!=e.h)throw new IOException("本机版本库对象校验失败。"+e.p);
-                    done+=e.size;
                     continue;
                 }
                 Directory.CreateDirectory(Path.GetDirectoryName(dst));
                 var temp=dst+".pull-"+Guid.NewGuid().ToString("N");
                 try {
                     using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,131072)) {
-                        RemoteSources.Copy(locate(e),e,output,stop,n=>progress("拉取并校验 CAD 文件",done+n,total));
+                        RemoteSources.Copy(locate(e),e,output,stop,batch.Pass("下载文件",0,.5));
                         output.Flush(true);
                     }
-                    if(RemoteSources.Copy(temp,e,null,stop,n=>progress("校验下载结果",done+e.size,total))!=e.h)throw new InvalidDataException("拉取后的文件校验失败。"+e.p);
-                    done+=e.size;
+                    if(RemoteSources.Copy(temp,e,null,stop,batch.Pass("校验下载结果",.5,1))!=e.h)throw new InvalidDataException("拉取后的文件校验失败。"+e.p);
                     try { File.Move(temp,dst); }
                     catch(IOException){if(!File.Exists(dst)||Digest(dst)!=e.h)throw;}
                 } finally { if(File.Exists(temp))File.Delete(temp); }
@@ -50,6 +49,7 @@ namespace PartTree {
             if(!File.Exists(manifest))Atomic(manifest,body);
             if(Digest(manifest)!=key)throw new InvalidDataException("本机版本清单校验失败。");
             if(verified!=null)verified.UnionWith(unique.Select(e=>e.h));
+            if(history==null)batch.Finish();
         }
     }
 
@@ -129,7 +129,7 @@ namespace PartTree {
         readonly GitHubManifest github;
         public RemoteSources(Store store,GitHubManifest github) { this.store=store;this.github=github; }
         internal int Hashed {get;private set;}
-        internal Action<string,long,long> Progress=delegate {};
+        internal TransferProgress Progress {get;set;}
 
         NasStore Library(string path) {
             NasStore result;
@@ -141,7 +141,7 @@ namespace PartTree {
         }
         static DateTimeOffset Time(NasStore.Row r) { return DateTimeOffset.Parse(r.record.time,CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal); }
         internal object Branches(string repo,CancellationToken stop) {
-            return github.Branches(repo,stop);
+            return github.Branches(repo,stop,Progress);
         }
         internal object Browse(string root) {
             var path=NasSettings.Normalize(root);
@@ -256,21 +256,22 @@ namespace PartTree {
             Dictionary<string,CachedFile> hashes;
             if(!folders.TryGetValue(root,out hashes))hashes=new Dictionary<string,CachedFile>(StringComparer.Ordinal);
             var next=new Dictionary<string,CachedFile>(StringComparer.Ordinal);
-            long done=0,total=entries.Sum(x=>x.size);
+            var batch=new TransferProgress.Batch(Progress,"核对 NAS 文件内容",entries);
             foreach(var e in entries) {
                 stop.ThrowIfCancellationRequested();
+                batch.Start(e);
                 string path=Path.Combine(root,e.p);
                 CachedFile f;
                 if(!poll||e.h.StartsWith("?")||!hashes.TryGetValue(path,out f)||f.stamp!=e.h) {
-                    f=new CachedFile {stamp=e.h,hash=Copy(Locate(root,e.p),e,null,stop,n=>Progress("核对 NAS 文件内容",done+n,total))};
+                    f=new CachedFile {stamp=e.h,hash=Copy(Locate(root,e.p),e,null,stop,batch.Pass("读取文件"))};
                     Hashed++;
                 }
-                done+=e.size;
                 next[path]=f;e.h=f.hash;
             }
             if(stamp!=Hash(Inventory(root,stop)))throw new IOException("NAS 目录正在变化，请稍后重新对比。");
             if(!folders.ContainsKey(root)&&folders.Count>=32)folders.Remove(folders.Keys.First());
             folders[root]=next;
+            if(!poll)batch.Finish();
         }
         static Info Meta(GitHubManifest.Head head) {
             var v=head.version;
@@ -293,7 +294,9 @@ namespace PartTree {
             var plan=new Plan{view=v,project=project,picked=picked,history=history};
             GitHubManifest.Head gh=null;
             if(s.repo!="") {
-                gh=github.Read(s.repo,s.gitBranch);
+                TransferProgress.Status(Progress,"核对 GitHub 版本");
+                gh=github.Read(s.repo,s.gitBranch,Progress,stop);
+                TransferProgress.Status(Progress,"核对 NAS 目录和版本清单");
                 v.info=Meta(gh);
                 plan.files=gh.files;
                 plan.identity=gh.oid;
@@ -407,9 +410,11 @@ namespace PartTree {
             var v=plan.view;
             if(String.IsNullOrEmpty(previous)!=(target!=null))throw new InvalidDataException("首次连接需要本地工作目录。");
             store.CheckSource(v.source.root,target);
+            TransferProgress.Status(Progress,"确认远端版本和文件清单");
             Confirm(plan,stop);
             if(v.fetch!=null&&v.fetch.steps.Count>0)v.fetch.Import(plan.share,store,stop,Progress);
             else store.ImportRemote(plan.files,v.key,e=>plan.share==null?Locate(v.source.root,e.p):plan.share.ObjectFile(e),stop,Progress);
+            TransferProgress.Status(Progress,"复核远端版本和文件清单");
             Confirm(plan,stop);
             stop.ThrowIfCancellationRequested();
             Remember(plan);

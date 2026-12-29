@@ -73,23 +73,23 @@ namespace PartTree {
             try { w.EnableRaisingEvents=true; }
             catch {Dispose();throw;}
         }
-        internal object Recheck(Store store,string key,string previous) {
+        internal object Recheck(Store store,string key,string previous,TransferProgress progress=null) {
             // A full manual check also replaces the watcher's cached answer.
             // Otherwise a missed notification could hide a just-discovered
             // edit again on the next timer tick.
             bool active;
             lock(sync)active=watcher!=null&&owner==store&&token==key;
-            return active?Poll(store,key,previous,true):store.Inspect(key,previous);
+            return active?Poll(store,key,previous,true,progress):store.Inspect(key,previous,progress:progress);
         }
-        internal object Poll(Store store,string key,string previous,bool full=false) {
+        internal object Poll(Store store,string key,string previous,bool full=false,TransferProgress progress=null) {
             string folder=store.Folder(key);
             bool attach;
             lock(sync)attach=watcher==null||owner!=store||key!=token||watcher.Path!=folder||lost;
             if(attach) {
                 try {Attach(store,key,folder);}
-                catch(IOException){return store.Inspect(key,previous);}
-                catch(UnauthorizedAccessException){return store.Inspect(key,previous);}
-                catch(System.ComponentModel.Win32Exception){return store.Inspect(key,previous);}
+                catch(IOException){return store.Inspect(key,previous,progress:progress);}
+                catch(UnauthorizedAccessException){return store.Inspect(key,previous,progress:progress);}
+                catch(System.ComponentModel.Win32Exception){return store.Inspect(key,previous,progress:progress);}
             }
             long start;
             bool audit;
@@ -113,7 +113,7 @@ namespace PartTree {
             },(entry,hash)=>{
                 if(!next.ContainsKey(entry.p))
                     next[entry.p]=new Cached {size=entry.size,stamp=entry.h,hash=hash};
-            });
+            },progress);
             lock(sync) {
                 if(lost||revision!=start||owner!=store||key!=token){
                     // Manual checks have already compared pre/post metadata.

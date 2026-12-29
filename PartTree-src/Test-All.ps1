@@ -31,7 +31,7 @@ try {
     foreach ($name in $suites) {
         $exe = Join-Path $out.FullName "$name.exe"
         $options = @('/nologo','/codepage:65001','/r:System.Web.Extensions.dll',"/out:$exe")
-        $files = @('Store.cs','GitRunner.cs','GitVault.cs','GitHubLink.cs',"$name.cs")
+        $files = @('Store.cs','TransferProgress.cs','GitRunner.cs','GitVault.cs','GitHubLink.cs',"$name.cs")
         if ($name -eq 'GitHubPushChecks') {
             $options += '/main:PartTree.Program'
         } else {

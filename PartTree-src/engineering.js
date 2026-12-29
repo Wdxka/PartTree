@@ -216,7 +216,7 @@ async function deliveryAction(a,id){
   <p class="hint">导出到本机新文件。不会上传到 GitHub 或 NAS。对外发送前请检查项目保密要求和外部引用。</p>`,
   btn('cancel','取消')+btn('deliverySave','选择目录并导出','copy','primary',index));return
  }
- const result=await wait('正在生成 ZIP 并逐文件回读校验…',()=>rpc('delivery',{...refOf(c),release:index}));
+ const result=await wait('正在生成 ZIP 并逐文件回读校验…',progress=>rpc('delivery',{...refOf(c),release:index},progress));
  if(!result)return;
  modal('交付包已校验',tag(result.count+' 个文件 · '+size(result.bytes),'good','ok')+
   `<div class="note">${esc(result.path)}</div><div><small>ZIP 的 SHA-256</small><div class="mono" id="deliveryHash">${esc(result.sha256)}</div></div>
@@ -232,7 +232,7 @@ async function mergeWork(version){
  const p=proj(),b=work(),main=b.head,source=byId(version);
  if(!source||!branch(source.b)?.tracking||p.demo)throw Error('请选择已收取的只读版本。');
  if(b.resolution&&!b.resolution.completed)throw Error('请先完成当前整理分支，或切换到其他工作分支。');
- const d=await wait('核对工作目录和两个版本的共同来源…',()=>rpc('workComparison',{project:p.id,main,version,token:b.token}));
+ const d=await wait('核对工作目录和两个版本的共同来源…',progress=>rpc('workComparison',{project:p.id,main,version,token:b.token},progress));
  resolutionDraft={...d,project:p.id,work:b.id};
  openResolution()
 }
@@ -277,7 +277,7 @@ async function makeResolution(){
   choices[x.path]=picker.value
  });
  const {project,main,version,ancestor,review}=plan;
- const copy=await wait('正在核对 Git 快照并生成独立工作副本…',()=>rpc(plan.work?'resolveWork':'resolveFiles',{project,main,version,ancestor,review,token:plan.work?work().token:'',choices:JSON.stringify(choices)}));
+ const copy=await wait('正在核对 Git 快照并生成独立工作副本…',progress=>rpc(plan.work?'resolveWork':'resolveFiles',{project,main,version,ancestor,review,token:plan.work?work().token:'',choices:JSON.stringify(choices)},progress));
  if(!copy)return;
  const id=uid(),base=plan.work?work().base:main,resolution={main,version,ancestor,review,work:plan.work,choices,reference:copy.reference};
  p.branches.push({id,name,draft:true,token:copy.token,path:copy.path,head:main,base,resolution});

@@ -115,11 +115,12 @@ namespace PartTree {
             Check(view.fetch.objects==2&&view.download==14&&view.fetch.steps.All(x=>x.snapshot==null),"estimate unique missing bytes before any transfer");
             var part=b.store.Files(b3.key).Single(f=>f.p=="壳.SLDPRT");
             string obj=share.ObjectFile(part),saved=a.store.Load();
-            int localReads=0;
-            service.Progress=(stage,done,total)=>{if(stage.EndsWith("校验本机存档",StringComparison.Ordinal))localReads++;};
+            var events=new List<TransferProgress.Update>();
+            service.Progress=new TransferProgress(events.Add,0);
             var good=File.ReadAllBytes(obj);File.WriteAllBytes(obj,new byte[good.Length]);
             Reject(()=>service.Pull(view.ticket,a1.key,null,None),"same-length damage stops the batch");
-            Check(localReads==1,"an unchanged drawing in two revisions is read and verified only once in a batch");
+            Check(events.Count(u=>u.bytes>0&&u.action!=null&&u.action.EndsWith("校验本机存档",StringComparison.Ordinal))==1,"an unchanged drawing in two revisions is read and verified only once in a batch");
+            Check(!events.Any(u=>u.complete),"incomplete transfer does not report success");
             Check(a.store.Load()==saved&&File.ReadAllText(Path.Combine(a.folder,"壳.SLDPRT"))=="clip"&&
                   !File.Exists(a.store.ObjectPath(part.h)),"neither the Git index nor the working tree moves on failure");
             File.WriteAllBytes(obj,good);
@@ -129,7 +130,13 @@ namespace PartTree {
             Reject(()=>service.Pull(view.ticket,a1.key,null,new CancellationToken(true)),"cancel a retry before import");
             Check(a.store.Load()==saved,"cancelled batch never advances any local ref");
             view=service.Check(from,a1.key,false,None,"unit",r3,true);
+            events.Clear();
             var pulled=service.Pull(view.ticket,a1.key,null,None);
+            var frames=events.Where(x=>x.count>0).ToList();
+            Check(frames.All(x=>x.total==18&&x.count==3)&&frames.Last().complete&&frames.Last().done==18&&
+                frames.Select(x=>x.done).SequenceEqual(frames.Select(x=>x.done).OrderBy(x=>x))&&
+                frames.Any(x=>x.action.StartsWith("版本 2/2")&&x.done>0&&x.done<x.total),
+                "one cumulative, monotonic meter across two revisions and three unique objects");
             Check(pulled.fetch.steps.All(x=>x.snapshot!=null)&&a.store.Load()==saved,"verified download is separate from reference updates");
             a.git.VerifiedImport=service.VerifiedImport;
             var item=pulled.fetch.steps[0];
@@ -196,6 +203,52 @@ namespace PartTree {
             var run=new GitRunner();
             foreach(var repo in new[]{a.git,b.git})run.Run(repo.DirectoryOf("unit"),"fsck --full --strict");
             Check(true,"both bare repositories pass git fsck");
+        }
+        static void TransferChecks() {
+            const int length=2*1024*1024;
+            var input=new byte[length];new Random(317).NextBytes(input);
+            var c=new Client("transfer",populate:dir=>{
+                File.WriteAllBytes(Path.Combine(dir,"A.step"),input);
+                File.WriteAllBytes(Path.Combine(dir,"副本.STP"),input);
+                File.WriteAllText(Path.Combine(dir,"空.txt"),"");
+            });
+            var share=new NasStore(Folder("transfer-share"));
+            var events=new List<TransferProgress.Update>();
+            var meter=new TransferProgress(events.Add,0);
+            var id=share.Publish(c.store,c.git,c.project.id,c.Last.id,c.Last.key,meter);
+            var frames=events.Where(x=>x.count>0).ToList();
+            Check(frames.Count>12&&frames.All(x=>x.total==length&&x.count==2)&&frames.Last().complete&&
+                frames.Select(x=>x.done).SequenceEqual(frames.Select(x=>x.done).OrderBy(x=>x)),
+                "NAS upload counts identical content once, including zero-byte attachments");
+            Check(frames.Any(x=>x.action=="上传文件"&&x.bytes>0&&x.bytes<x.length&&x.done==x.bytes*.5)&&
+                frames.Any(x=>x.action=="NAS 回读校验"&&x.bytes>0&&x.done>length/2)&&frames.All(x=>!Path.IsPathRooted(x.file)),
+                "chunk counters for one large file and a separate read-back pass");
+            events.Clear();
+            share.Publish(c.store,c.git,c.project.id,c.Last.id,c.Last.key,meter);
+            Check(events.Any(x=>x.action=="核对 NAS 已有内容"&&x.bytes>0)&&events.All(x=>x.action!="上传文件"),
+                "repeated publish is shown as verification, not another transfer");
+            events.Clear();
+            var path=share.Take(c.store,id,Folder("transfer-download"),meter);
+            Check(events.All(x=>x.total==2*length&&x.count==3)&&events.Last().complete&&
+                events.Any(x=>x.action=="下载文件"&&x.bytes>0&&x.bytes<length)&&
+                events.Any(x=>x.action=="回读校验"&&x.bytes>0&&x.bytes<length)&&c.store.Matches(c.store.Register(path),c.Last.key),
+                "NAS download reports actual files, read-back progress and validated bytes");
+            events.Clear();
+            var cancel=new CancellationTokenSource();
+            Reject(()=>c.store.Restore(c.Last.key,Folder("transfer-cancel"),stop:cancel.Token,
+                progress:new TransferProgress(x=>{events.Add(x);if(x.bytes>0)cancel.Cancel();},0)),
+                "can interrupt a single large copy between chunks");
+            Check(events.All(x=>!x.complete)&&Directory.GetDirectories(Folder("transfer-cancel")).All(x=>x.EndsWith(".partial")),
+                "cancel never claims success or exposes a finished folder");
+            events.Clear();
+            var slow=new TransferProgress(events.Add,60000);
+            c.store.Inspect(c.token,c.Last.key,progress:slow);
+            Check(events.Count<=4&&events.Last().complete,"throttled progress still delivers terminal data");
+            events.Clear();
+            var empty=new TransferProgress.Batch(meter,"empty",0,2);
+            empty.Start("a",0);empty.Pass("empty");empty.Start("b",0);empty.Pass("empty");empty.Finish();
+            Check(events.Last().complete&&events.Last().done==2&&events.All(x=>!double.IsNaN(x.done)&&x.done<=2),
+                "zero-byte transfers use a bounded file counter");
         }
         static void ManualUpload(string tutorial=null) {
             bool real=tutorial!=null;
@@ -323,7 +376,7 @@ namespace PartTree {
             Program.Home=FolderAtStartup();
             try {
                 if(args.Length==1&&args[0]=="--tutorial")Tutorial();
-                else if(args.Length==0){Run();ManualUpload();}
+                else if(args.Length==0){Run();ManualUpload();TransferChecks();}
                 else throw new ArgumentException("Unexpected arguments");
                 Console.WriteLine("PASS "+count+" distributed checks");return 0;
             }

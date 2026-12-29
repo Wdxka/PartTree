@@ -197,13 +197,13 @@ namespace PartTree {
             throw new IOException(browser ? "GitHub 登录未完成，请重试浏览器授权。" : AuthMessage);
         }
 
-        internal Func<Func<string,int,byte[]>> ManifestReader() {
+        internal GitHubManifest.Connect ManifestReader() {
             var login=GitHubLink.Account(Login);
             bool isolated=testing;
-            return delegate {
+            return (progress,stop)=>{
                 if(isolated)throw new IOException("隔离测试不会连接真实 GitHub。");
                 string secret=Gcm(login,false);
-                return (path,limit)=>GitHubManifest.Get(secret,path,limit);
+                return (path,limit)=>GitHubManifest.Get(secret,path,limit,progress,stop);
             };
         }
 

@@ -136,6 +136,8 @@ namespace PartTree {
             return plan;
         }
 
+        int batchCount;
+        long batchBytes;
         internal void Inspect(NasStore share,Store store,List<Store.Entry> tip,CancellationToken stop) {
             var seen=new Dictionary<string,long>();
             long total=0;
@@ -154,16 +156,20 @@ namespace PartTree {
                     }
                 }
             }
+            batchCount=seen.Count;
+            batchBytes=seen.Values.Sum();
         }
-        internal void Import(NasStore share,Store store,CancellationToken stop,Action<string,long,long> progress) {
+        internal void Import(NasStore share,Store store,CancellationToken stop,TransferProgress progress) {
+            // The denominator spans the whole history, counting repeated files once.
+            var batch=new TransferProgress.Batch(progress,"收取并校验共享版本",batchBytes,batchCount);
             int n=0;
             var verified=new HashSet<string>();
             foreach(var step in steps) {
-                n++;
-                store.ImportRemote(step.files,step.key,share.ObjectFile,stop,(stage,done,total)=>
-                    progress(n+" / "+steps.Count+"　"+stage,done,total),verified);
+                batch.Version="版本 "+(++n)+"/"+steps.Count+" · ";
+                store.ImportRemote(step.files,step.key,share.ObjectFile,stop,progress,verified,batch);
                 step.snapshot=store.Changes(step.previous,step.key,step.files);
             }
+            batch.Finish();
         }
     }
 }

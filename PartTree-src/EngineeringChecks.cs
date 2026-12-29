@@ -133,8 +133,15 @@ namespace PartTree {
             Check(after.Count==links.Count&&links.All(k=>after[k.Key]==k.Value)&&File.ReadAllText(part)=="CAD001",
                 "restore keeps original Git commit, tag and CAD contents");
             Deny(()=>DeliveryPack.Create(store,vault,"archive",0,"R01",key,work),"reject delivery inside a work folder");
-            DeliveryPack.Create(store,vault,"archive",0,"R01",key,output);
+            var frames=new List<TransferProgress.Update>();
+            var meter=new TransferProgress(frames.Add,0);
+            DeliveryPack.Create(store,vault,"archive",0,"R01",key,output,meter);
             var archive=Directory.GetFiles(output,"*.zip").Single();
+            var phases=frames.GroupBy(x=>x.stage).ToList();
+            Check(phases.Count==3&&phases.All(group=>group.First().done==0&&group.Last().complete&&
+                group.Last().done==group.Last().total&&group.Select(x=>x.done).SequenceEqual(group.Select(x=>x.done).OrderBy(x=>x)))&&
+                phases[0].Last().count==3&&phases[1].Last().count==6&&phases[2].Last().total==new FileInfo(archive).Length,
+                "ZIP export, read-back and final digest report separate, monotonic file and byte counts");
             var original=Program.Hash(File.ReadAllBytes(archive));
             Check(DeliveryPack.Cell("  =x").StartsWith("\"'")&&DeliveryPack.Cell("@x").StartsWith("\"'")&&DeliveryPack.Cell("a\"b")=="\"a\"\"b\"",
                 "neutralize spreadsheet formula cells and escape quotes");
@@ -148,7 +155,10 @@ namespace PartTree {
             }
             var obj=store.ObjectPath(store.Files(key).Single(e=>e.p=="=component.SLDPRT").h);
             File.WriteAllText(obj,"BAD001",Program.Utf);
-            Deny(()=>DeliveryPack.Create(store,vault,"archive",0,"R01",key,output),"reject same-size corrupt delivery object");
+            frames.Clear();
+            Deny(()=>DeliveryPack.Create(store,vault,"archive",0,"R01",key,output,meter),"reject same-size corrupt delivery object");
+            Check(frames.Count(x=>x.complete)==1&&!frames.Last().complete&&frames.Last().action=="校验文件",
+                "a failed ZIP read-back never completes verification or starts the final digest");
             Check(Directory.GetFiles(output).Length==1&&original==Program.Hash(File.ReadAllBytes(archive))&&File.ReadAllText(part)=="CAD001",
                 "no incomplete ZIP and no overwrite after a failed export");
         }

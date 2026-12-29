@@ -4,7 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
-using System.Security.Cryptography;
+using System.Threading;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -191,10 +191,9 @@ namespace PartTree {
             list.Sort((a,b) => StringComparer.Ordinal.Compare(a.p,b.p));
             return list;
         }
-        static string Sha(Stream stream) {
-            using(var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","").ToLowerInvariant();
+        static string Digest(string path,Action<long> progress=null,CancellationToken stop=default(CancellationToken)) {
+            using(var f=File.OpenRead(path))return TransferProgress.Digest(f,progress,stop);
         }
-        static string Digest(string path) { using (var f = File.OpenRead(path)) return Sha(f); }
         static void CheckId(string id) {
             if (id == null || !Regex.IsMatch(id,@"\A[a-f0-9]{64}\z")) throw new InvalidDataException("版本标识无效。");
         }
@@ -270,25 +269,27 @@ namespace PartTree {
             }
         }
         internal long FilesHashed {get; private set;}
-        string ReadContent(string file,long size,bool save) {
+        string ReadContent(string file,long size,bool save,TransferProgress.Batch batch) {
             // SolidWorks keeps an open write handle even after a successful
             // Ctrl+S. Do not lock it out of the next save or rename.
             using (var f = new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,131072,FileOptions.SequentialScan)) {
                 if (f.Length != size || (save && size == 0 && Cad(file))) throw new IOException("文件正在保存或为空，稍后重试。 " + file);
                 FilesHashed++;
-                var hash = Sha(f);
+                var hash=TransferProgress.Digest(f,batch.Pass("读取文件",0,save?1.0/3:1));
                 if(!save)return hash;
                 var dst = ObjectPath(hash);
                 if (File.Exists(dst)) {
-                    if (new FileInfo(dst).Length != size || Digest(dst) != hash) throw new InvalidDataException("本地存档校验失败。 " + file);
+                    if (new FileInfo(dst).Length != size || Digest(dst,batch.Pass("校验已有内容",1.0/3,1)) != hash) throw new InvalidDataException("本地存档校验失败。 " + file);
                     return hash;
                 }
                 Directory.CreateDirectory(Path.GetDirectoryName(dst));
                 var temp = dst + ".tmp-" + Guid.NewGuid().ToString("N");
                 try {
                     f.Position = 0;
-                    using (var output = new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)) { f.CopyTo(output); output.Flush(true); }
-                    if(Digest(temp) != hash) throw new IOException("文件写入校验失败。");
+                    using (var output = new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
+                        TransferProgress.Copy(f,output,batch.Pass("写入本机",1.0/3,2.0/3));output.Flush(true);
+                    }
+                    if(Digest(temp,batch.Pass("回读校验",2.0/3,1)) != hash) throw new IOException("文件写入校验失败。");
                     try { File.Move(temp,dst); }
                     catch(IOException) { if (!File.Exists(dst) || Digest(dst)!=hash) throw; }
                 } finally { if (File.Exists(temp)) File.Delete(temp); }
@@ -298,40 +299,45 @@ namespace PartTree {
         public string Snapshot(string token) {
             return Snapshot(token,null,null);
         }
-        internal string Snapshot(string token,Func<Entry,string> reuse,Action<Entry,string> remember) {
+        internal string Snapshot(string token,Func<Entry,string> reuse,Action<Entry,string> remember,TransferProgress progress=null) {
             List<Entry> files;
-            return Measure(token,true,out files,reuse,remember);
+            return Measure(token,true,out files,reuse,remember,progress);
         }
         // Inspection computes exactly the identity an upload would have. It
         // must not create objects, manifests, Git refs or even a temp file.
-        internal object Inspect(string token,string previous,Func<Entry,string> reuse=null,Action<Entry,string> remember=null) {
+        internal object Inspect(string token,string previous,Func<Entry,string> reuse=null,Action<Entry,string> remember=null,TransferProgress progress=null) {
             List<Entry> files;
-            string key=Measure(token,false,out files,reuse,remember);
+            string key=Measure(token,false,out files,reuse,remember,progress);
             return Changes(previous,key,files);
         }
-        internal bool Matches(string token,string key) {
+        internal bool Matches(string token,string key,TransferProgress progress=null) {
             List<Entry> files;
-            return Measure(token,false,out files,null,null)==key;
+            return Measure(token,false,out files,null,null,progress)==key;
         }
-        string Measure(string token,bool save,out List<Entry> list,Func<Entry,string> reuse,Action<Entry,string> remember) {
+        string Measure(string token,bool save,out List<Entry> list,Func<Entry,string> reuse,Action<Entry,string> remember,TransferProgress progress) {
             var dir = Folder(token);
+            TransferProgress.Status(progress,"正在统计工作目录");
             list = Enumerate(dir);
+            var batch=new TransferProgress.Batch(progress,save?"准备并校验本机存档":"核对工作目录",list);
             if (save&&list.Count==0) throw new IOException("工作目录为空，暂不能上传空版本。原有版本已保留。");
             var serializer = Json();
             var before = serializer.Serialize(list);
             foreach(var item in list) {
+                batch.Start(item);
                 string hash=reuse==null?null:reuse(item);
-                if(hash==null)hash=ReadContent(Path.Combine(dir,item.p),item.size,save);
+                if(hash==null)hash=ReadContent(Path.Combine(dir,item.p),item.size,save,batch);
                 if(remember!=null)remember(item,hash);
                 item.h=hash;
             }
             if (before != serializer.Serialize(Enumerate(dir))) throw new IOException("保存期间工作目录发生了变化，请重试。");
             var body = serializer.Serialize(list);
             var key = Program.Hash(Program.Utf.GetBytes(body));
-            if(!save)return key;
-            var file = Path.Combine(manifests,key + ".json");
-            if (!File.Exists(file)) Atomic(file,body);
-            else if (Digest(file) != key) throw new IOException("已有版本清单损坏。");
+            if(save){
+                var file = Path.Combine(manifests,key + ".json");
+                if (!File.Exists(file)) Atomic(file,body);
+                else if (Digest(file) != key) throw new IOException("已有版本清单损坏。");
+            }
+            batch.Finish();
             return key;
         }
         public string Manifest(string key) {
@@ -344,8 +350,8 @@ namespace PartTree {
             if(String.IsNullOrEmpty(key)) return new List<Entry>();
             return Json().Deserialize<List<Entry>>(Manifest(key));
         }
-        public object Capture(string token,string previous,string expected=null) {
-            var key = Snapshot(token);
+        public object Capture(string token,string previous,string expected=null,TransferProgress progress=null) {
+            var key = Snapshot(token,null,null,progress);
             if(expected!=null&&expected!=key)throw new IOException("接收副本与共享版本不一致。请核对文件后重新取出。");
             return Changes(previous,key);
         }
@@ -369,7 +375,8 @@ namespace PartTree {
             if (roots.Values.Any(w => Inside(dest,w))) throw new IOException("请选在已登记的工作目录之外，以免副本被重复收录。");
             return dest;
         }
-        public string Restore(string key,string target,List<Entry> gitFiles=null, Action<Entry,string> externalCopy=null,System.Threading.CancellationToken stop=default(System.Threading.CancellationToken)) {
+        public string Restore(string key,string target,List<Entry> gitFiles=null, Func<Entry,string> source=null,CancellationToken stop=default(CancellationToken),
+                TransferProgress progress=null,string stage=null) {
             var dest = OutputFolder(target);
             var list = gitFiles ?? Files(key);
             if (list.Count == 0) throw new IOException("此版本没有文件。");
@@ -379,15 +386,20 @@ namespace PartTree {
             if (Directory.Exists(temp) || Directory.Exists(final)) throw new IOException("目标文件夹已存在，请重试。");
             Directory.CreateDirectory(temp);
             try {
+                var batch=new TransferProgress.Batch(progress,stage??(source==null?"取出工作副本":"从 NAS 下载副本"),list);
                 foreach(var entry in list) {
                     stop.ThrowIfCancellationRequested();
+                    batch.Start(entry);
                     var path = Path.GetFullPath(Path.Combine(temp,entry.p));
                     if (!path.StartsWith(DirPath(temp),StringComparison.OrdinalIgnoreCase) || entry.p.Contains(":") || Path.IsPathRooted(entry.p) || !ProjectFile(entry.p))
                         throw new InvalidDataException("版本中存在无效路径。");
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    if(externalCopy==null)File.Copy(ObjectPath(entry.h),path,false);
-                    else externalCopy(entry,path);
-                    if (Digest(path) != entry.h) throw new IOException("副本校验失败。 " + entry.p);
+                    using(var input=File.OpenRead(source==null?ObjectPath(entry.h):source(entry))) {
+                        if(input.Length!=entry.size)throw new IOException("副本校验失败。文件大小已变化。"+entry.p);
+                        using(var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,131072))
+                            TransferProgress.Copy(input,output,batch.Pass(source==null?"复制文件":"下载文件",0,.5),stop);
+                    }
+                    if (Digest(path,batch.Pass("回读校验",.5,1),stop) != entry.h)throw new IOException("副本校验失败。 " + entry.p);
                 }
                 stop.ThrowIfCancellationRequested();
                 // Explorer and file indexers may briefly hold a newly written
@@ -404,8 +416,10 @@ namespace PartTree {
                         if(stop.WaitHandle.WaitOne(20<<attempt))stop.ThrowIfCancellationRequested();
                     }
                 }
+                batch.Finish();
                 return final;
-            } catch (Exception ex) { throw new IOException("取出未完成，原文件未改动。未完成的副本位于 " + temp + "。 " + ex.Message); }
+            } catch(OperationCanceledException){throw;}
+            catch (Exception ex) { throw new IOException("取出未完成，原文件未改动。未完成的副本位于 " + temp + "。 " + ex.Message); }
         }
     }
 }

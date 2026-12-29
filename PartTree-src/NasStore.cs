@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 
 namespace PartTree {
@@ -75,20 +74,19 @@ namespace PartTree {
         static void RequireHash(string id) {
             if (id==null||!Hex.IsMatch(id)) throw new InvalidDataException("共享版本标识无效。");
         }
-        static string Digest(string path,long expected) {
+        static string Digest(string path,long expected,Action<long> report=null) {
             Guard(path,false);
-            using(var src=File.OpenRead(path))
-            using(var h=SHA256.Create()) {
+            using(var src=File.OpenRead(path)) {
                 if(src.Length!=expected)throw new InvalidDataException("存储对象大小不符。");
-                return BitConverter.ToString(h.ComputeHash(src)).Replace("-","").ToLowerInvariant();
+                return TransferProgress.Digest(src,report);
             }
         }
-        static void WriteOnce(string dir,string hash,string suffix,long length,Func<Stream> source) {
+        static void WriteOnce(string dir,string hash,string suffix,long length,Func<Stream> source,TransferProgress.Batch batch=null) {
             RequireHash(hash);
             Guard(dir,true);
             string target=Path.Combine(dir,hash+suffix);
             if(File.Exists(target)) {
-                if(Digest(target,length)!=hash)throw new InvalidDataException("共享库已有同名但损坏的内容，未覆盖。");
+                if(Digest(target,length,batch==null?null:batch.Pass("核对 NAS 已有内容"))!=hash)throw new InvalidDataException("共享库已有同名但损坏的内容，未覆盖。");
                 return;
             }
             string temp=Path.Combine(dir,".tmp-"+Guid.NewGuid().ToString("N"));
@@ -101,10 +99,10 @@ namespace PartTree {
 #if NAS_TEST
                     NasRaceChecks.PartialWrite(input,stream,length);
 #endif
-                    input.CopyTo(stream,131072);
+                    TransferProgress.Copy(input,stream,batch==null?null:batch.Pass("上传文件",0,.5));
                     stream.Flush(true);
                 }
-                if(Digest(temp,length)!=hash)throw new InvalidDataException("NAS 写入校验失败，未发布版本。");
+                if(Digest(temp,length,batch==null?null:batch.Pass("NAS 回读校验",.5,1))!=hash)throw new InvalidDataException("NAS 写入校验失败，未发布版本。");
                 try { File.Move(temp,target);owned=false; }
                 catch(IOException) {
                     if(!File.Exists(target)||Digest(target,length)!=hash)throw;
@@ -204,14 +202,14 @@ namespace PartTree {
             cache=next;
             return new Listing{rows=rows,rejected=rejected};
         }
-        public string Publish(Store store,GitVault git,string project,string version,string key) {
+        public string Publish(Store store,GitVault git,string project,string version,string key,TransferProgress progress=null) {
             var state=Store.Json().Deserialize<GitVault.State>(store.Load());
             var p=state.projects.Single(x=>!x.demo&&x.id==project);
             var c=p.commits.Single(x=>x.id==version&&x.key==key);
             var files=git.Files(project,version,key);
-            return PublishPrepared(store,p,c,state.git[p.id],files);
+            return PublishPrepared(store,p,c,state.git[p.id],files,progress);
         }
-        internal string PublishPrepared(Store store,GitVault.Project p,GitVault.Commit c,Dictionary<string,string> ids,List<Store.Entry> files) {
+        internal string PublishPrepared(Store store,GitVault.Project p,GitVault.Commit c,Dictionary<string,string> ids,List<Store.Entry> files,TransferProgress progress=null) {
             var key=c.key;
             CheckFiles(files);
             var manifest=Program.Utf.GetBytes(store.Manifest(key));
@@ -225,6 +223,7 @@ namespace PartTree {
             if(c.b!="main"&&basis!=null&&basis.key!=c.key)r.baseKey=basis.key;
             r.links=SharedGraph.Links(p,ids,c);
             Validate(r);
+            TransferProgress.Status(progress,"连接 NAS 并核对共享位置");
             Connect();Make(area);Make(records);Make(manifests);Make(objects);
             var json=Store.Json();
             var fields=json.Deserialize<Dictionary<string,object>>(json.Serialize(r));
@@ -240,12 +239,17 @@ namespace PartTree {
             }
             if(data.Length>MaxRecord)throw new InvalidDataException("版本信息过长，请缩短说明后重试。");
             var id=Program.Hash(data);
-            foreach(var f in files.GroupBy(x=>x.h).Select(g=>g.First())) {
+            var unique=files.GroupBy(x=>x.h).Select(g=>g.First()).ToList();
+            var batch=new TransferProgress.Batch(progress,"上传并校验 NAS 文件",unique);
+            foreach(var f in unique) {
+                batch.Start(f);
                 var source=store.ObjectPath(f.h);
                 var folder=Path.Combine(objects,f.h.Substring(0,2));
                 Make(folder);
-                WriteOnce(folder,f.h,"",f.size,()=>{Guard(source,false);return File.OpenRead(source);});
+                WriteOnce(folder,f.h,"",f.size,()=>{Guard(source,false);return File.OpenRead(source);},batch);
             }
+            batch.Finish();
+            TransferProgress.Status(progress,"发布并核对 NAS 版本记录");
             WriteOnce(manifests,key,".json",manifest.Length,()=>new MemoryStream(manifest,false));
             WriteOnce(records,id,".json",data.Length,()=>new MemoryStream(data,false));
             GetRecord(id);
@@ -270,15 +274,10 @@ namespace PartTree {
             var obj=Path.Combine(dir,e.h);Guard(obj,false);
             return obj;
         }
-        public string Take(Store store,string id,string target) {
+        public string Take(Store store,string id,string target,TransferProgress progress=null) {
             var r=Describe(id);
             var entries=ReadManifest(r);
-            return store.Restore(r.key,target,entries,(e,path)=>{
-                using(var src=File.OpenRead(ObjectFile(e))) {
-                    if(src.Length!=e.size)throw new InvalidDataException("NAS 文件大小异常。");
-                    using(var dst=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,131072))src.CopyTo(dst,131072);
-                }
-            });
+            return store.Restore(r.key,target,entries,ObjectFile,progress:progress);
         }
     }
 }

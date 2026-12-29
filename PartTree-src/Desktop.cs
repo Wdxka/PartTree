@@ -253,7 +253,7 @@ namespace PartTree {
                     .Replace("__APP_VERSION__",FeedbackStore.Version)
                     .Replace("/*styles*/",Program.Text("ui.css"))
                     .Replace("/*preview*/",Program.Text("sw-preview.bridge.js"))
-                    .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("projects.js")+"\n"+Program.Text("remotes.js")+"\n"+Program.Text("nas.js")+"\n"+Program.Text("engineering.js")+"\n"+Program.Text("solidworks.js"))
+                    .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("transfers.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("projects.js")+"\n"+Program.Text("remotes.js")+"\n"+Program.Text("nas.js")+"\n"+Program.Text("engineering.js")+"\n"+Program.Text("solidworks.js"))
                     .Replace("/*testing*/",Program.Testing ? Program.Text("checks.js") : "")
                     .Replace("__WORKFLOW__",Convert.ToBase64String(Program.Resource("Workflow.svg")))
                     .Replace("__TASKS__",Convert.ToBase64String(Program.Resource("Tasks.html")))
@@ -369,8 +369,29 @@ namespace PartTree {
                 });
             } finally { posting=false; }
         }
+        // Native file work runs off the UI thread. Never let an obsolete or
+        // closed window interrupt a verified copy or a repository transaction.
+        TransferProgress ProgressFor(Dictionary<string,object> msg,Func<bool> active=null,Stopwatch heartbeat=null) {
+            var id=msg["id"];
+            var user=account.UserId;
+            var observation=Program.Testing&&remoteFixture!=null?remoteFixture.observation:null;
+            return new TransferProgress(update=>{
+                if(exiting||IsDisposed||!IsHandleCreated)return;
+                try {
+                    BeginInvoke((Action)(()=>{
+                        if(exiting||IsDisposed||web.CoreWebView2==null||user!=account.UserId||active!=null&&!active())return;
+                        if(heartbeat!=null)heartbeat.Restart();
+                        try {web.CoreWebView2.PostWebMessageAsJson(Store.Json().Serialize(new {id,transfer=update}));}
+                        catch(InvalidOperationException) { /* WebView is closing. */ }
+                        catch(System.Runtime.InteropServices.COMException) { /* Detached renderer. */ }
+                    }));
+                } catch(InvalidOperationException) { /* Form is closing. */ }
+                if(observation!=null)observation.Observe(update);
+            },observation==null?125:0);
+        }
         async Task<object> Dispatch(Dictionary<string,object> msg) {
             var cmd = Str(msg,"cmd");
+            var progress=Str(msg,"meter")=="yes"?ProgressFor(msg):null;
             var token = Str(msg,"token");
             var key = Str(msg,"key");
             var project = Str(msg,"project");
@@ -460,7 +481,7 @@ namespace PartTree {
                 if(Program.Testing)throw new IOException("隔离测试不访问 GitHub 仓库。");
                 var remote=GitHubLink.Get(home,project);
                 if(String.IsNullOrEmpty(remote))throw new InvalidDataException("请先设置 GitHub 仓库地址。");
-                return await Disk(()=>gitVault.PushRemote(project,remote));
+                return await Disk(()=>gitVault.PushRemote(project,remote,progress));
             }
             if(cmd=="githubCheck") {
                 if(Program.Testing)throw new IOException("隔离测试不访问 GitHub 仓库。");
@@ -505,7 +526,7 @@ namespace PartTree {
                 try {
                     var active=nas;
                     var item=Str(msg,"item");
-                    if(cmd=="nasUpload")return await Network(()=>outbox.Send(active,gitVault,item));
+                    if(cmd=="nasUpload")return await Network(()=>outbox.Send(active,gitVault,item,progress));
                     if(cmd=="nasRule") {
                         if(Str(msg,"enabled")!="no")throw new IOException("已停用自动共享，请手动上传变更。");
                         return await Task.Run(()=>outbox.RemoveLegacyRule(project));
@@ -522,7 +543,7 @@ namespace PartTree {
                 if(Program.Testing)Directory.CreateDirectory(dest);
                 var sharedId=Str(msg,"sharedId");
                 if(generation!=nasGeneration)throw new IOException("NAS 地址已变更，请重新操作。");
-                if(cmd=="nasTake")return await Network(()=>active.Take(store,sharedId,dest));
+                if(cmd=="nasTake")return await Network(()=>active.Take(store,sharedId,dest,progress));
                 var basis=Str(msg,"basis");
                 var state=Store.Json().Deserialize<GitVault.State>(store.Load());
                 var p=state.projects.Single(x=>x.id==project&&!x.demo);
@@ -534,11 +555,11 @@ namespace PartTree {
                 CheckNasGeneration(msg);
                 await Disk(()=>gitVault.Files(project,basis,node.key));
                 CheckNasGeneration(msg);
-                var path=(string)await Network(()=>active.Take(localStore,sharedId,dest));
+                var path=(string)await Network(()=>active.Take(localStore,sharedId,dest,progress));
                 CheckNasGeneration(msg);
                 return await Disk(()=>{
                     var handle=localStore.Register(path);
-                    var snapshot=localStore.Capture(handle,node.key,record.key);
+                    var snapshot=localStore.Capture(handle,node.key,record.key,progress);
                     return new { path,token=handle,snapshot,record };
                 });
             }
@@ -619,9 +640,9 @@ namespace PartTree {
             }
             if (cmd=="inspect") {
                 bool background=Str(msg,"background")=="yes";
-                return await Disk(()=>background?cadMonitor.Poll(store,token,key):cadMonitor.Recheck(store,token,key));
+                return await Disk(()=>background?cadMonitor.Poll(store,token,key):cadMonitor.Recheck(store,token,key,progress));
             }
-            if (cmd=="capture"&&key=="")return await Disk(()=>store.Capture(token,key));
+            if (cmd=="capture"&&key=="")return await Disk(()=>store.Capture(token,key,progress:progress));
             if (cmd=="uploadWork") {
                 var value=Str(msg,"value");
                 var destination=Str(msg,"destination");
@@ -635,7 +656,9 @@ namespace PartTree {
                     queueBusy=true;
                 }
                 try {
-                    var result=await Disk(()=>gitVault.Upload(value,project,version,token,key,target==null?null:(GitVault.Publisher)target.PublishPrepared));
+                    GitVault.Publisher publish=null;
+                    if(target!=null)publish=(source,p,c,ids,files)=>target.PublishPrepared(source,p,c,ids,files,progress);
+                    var result=await Disk(()=>gitVault.Upload(value,project,version,token,key,publish,progress));
                     var scope=SwScope.Read(value);
                     if(protection!=null&&protection.ContextChanged(scope))SwChanged(true);
                     cadMonitor.CheckScope(scope);
@@ -648,22 +671,22 @@ namespace PartTree {
                 if(dest==null)return null;
                 if(Program.Testing)Directory.CreateDirectory(dest);
                 int index=Number(msg,"release",-1);
-                return await Disk(()=>DeliveryPack.Create(store,gitVault,project,index,version,key,dest));
+                return await Disk(()=>DeliveryPack.Create(store,gitVault,project,index,version,key,dest,progress));
             }
-            if(cmd=="workComparison")return await Disk(()=>Resolution.WorkComparison(store,gitVault,project,version,Str(msg,"main"),token));
+            if(cmd=="workComparison")return await Disk(()=>Resolution.WorkComparison(store,gitVault,project,version,Str(msg,"main"),token,progress));
             if(cmd=="resolveFiles"||cmd=="resolveWork") {
                 string dest=Program.Testing?Path.Combine(Program.Home,"copies"):await Pick(ExplorerPicker.Purpose.Copy);
                 if(dest==null)return null;
                 if(Program.Testing)Directory.CreateDirectory(dest);
                 return await Disk(()=>Resolution.Create(store,gitVault,project,version,Str(msg,"main"),
-                    Str(msg,"ancestor"),Str(msg,"review"),Str(msg,"choices"),dest,cmd=="resolveWork"?token:null));
+                    Str(msg,"ancestor"),Str(msg,"review"),Str(msg,"choices"),dest,cmd=="resolveWork"?token:null,progress));
             }
             if (cmd=="copy") {
                 string dest = Program.Testing ? Path.Combine(Program.Home,"copies") : await Pick(ExplorerPicker.Purpose.Copy);
                 if (dest==null) return null;
                 if (Program.Testing) Directory.CreateDirectory(dest);
                 return await Disk(() => {
-                    var path=store.Restore(key,dest,gitVault.Files(project,version,key));
+                    var path=store.Restore(key,dest,gitVault.Files(project,version,key),progress:progress);
                     return new { path, token=Str(msg,"branch")=="yes" ? store.Register(path) : "" };
                 });
             }
@@ -707,6 +730,8 @@ namespace PartTree {
                         File.WriteAllText(Path.Combine(dir,"BOM.xlsx"),"BOM");
                         File.WriteAllText(Path.Combine(dir,"~$BOM.xlsx"),"lock");
                         File.WriteAllText(Path.Combine(dir,"尺寸.自定义"),"margin=1");
+                    } else if(kind=="large"){
+                        using(var f=File.Create(Path.Combine(dir,@"导出\底座精加工.step")))f.SetLength(4*1024*1024);
                     } else if(kind=="rename")File.Move(pdf,Path.Combine(dir,"图纸.pdf"));
                     else if(kind!="stats")throw new IOException();
                     return new { objects=Directory.GetFiles(Path.Combine(root,"objects"),"*",SearchOption.AllDirectories).Length,

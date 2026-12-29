@@ -2,7 +2,7 @@
 
 面向小型机械设计团队的 Windows 桌面版本管理工具。PartTree 在本机管理 SolidWorks、STEP 和其他项目文件的版本，用 Git 记录版本关系，通过普通 Windows 共享目录传递工程文件。NAS 只存储文件，无需常驻服务。
 
-**0.11.0 测试版** · [使用流程图](PartTree-src/Workflow.svg) · [使用说明](PartTree-NAS-试用说明.md) · [SW 模型预览 MOD](PartTree-src/mods/sw-preview/) · [20 轮机械工程改进记录](PartTree-20轮工程优化记录.md) · [扩展模块](PartTree-模块扩展说明.md) · [皮肤方案](皮肤方案/)
+**0.12.0 测试版** · [使用流程图](PartTree-src/Workflow.svg) · [使用说明](PartTree-NAS-试用说明.md) · [SW 模型预览 MOD](PartTree-src/mods/sw-preview/) · [20 轮机械工程改进记录](PartTree-20轮工程优化记录.md) · [扩展模块](PartTree-模块扩展说明.md) · [皮肤方案](皮肤方案/)
 
 ## 快速上手
 
@@ -16,6 +16,10 @@
 4. **审核与发布**。上传可同时送审。合入主线仍由负责人审核，正式版另行发布。旧的自动小版本和已有分支保留，旧版自动共享规则停用。
 
 上传、共享和导出交付包会包括整个版本的普通项目文件。请先检查目录范围和保密要求。详见[文件范围和失败重试](PartTree-NAS-试用说明.md#先试一次本机设计变更)。
+
+## 查看传输进度
+
+上传、拉取、收取分支、取出副本和导出交付包时，上方进度条显示当前阶段的整批进度，下方细条显示当前文件正在读写或校验的字节数。后台共享和自动拉取会在窗口顶部显示进度，切换页面也能看到。等待连接或服务器确认时显示活动条。详见[怎样看进度条](PartTree-NAS-试用说明.md#怎样看进度条)。
 
 ## 直接连接 NAS 与 GitHub
 
@@ -66,7 +70,7 @@ Windows x64 需要 .NET Framework 4.8、Microsoft Edge WebView2 Runtime 和带 G
 git clone https://github.com/Wdxka/PartTree.git
 Set-Location PartTree
 .\PartTree-src\build.ps1 -Release
-.\PartTree-NAS-0.11.0.exe
+.\PartTree-NAS-0.12.0.exe
 ```
 
 首次构建会从 NuGet 下载指定版本的 WebView2 SDK 并核对 SHA-256。EXE 已嵌入界面与 SDK 组件，目标电脑仍需上述运行环境。第三方许可见「设置 → 组件许可」。

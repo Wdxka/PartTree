@@ -114,15 +114,15 @@ namespace PartTree {
             Map expected;
             RemoteSource(project,out expected);
         }
-        string RunRemote(string project,string url,bool push) {
+        string RunRemote(string project,string url,bool push,TransferProgress progress=null) {
             Map expected;
             var dir=RemoteSource(project,out expected);
-            try { return git.RunRemote(dir,url,GitHubUser,push); }
+            try { return git.RunRemote(dir,url,GitHubUser,push,progress); }
             finally { if(!Equal(Refs(dir),expected))throw Drift(); }
         }
-        public string PushRemote(string project,string remote) {
+        public string PushRemote(string project,string remote,TransferProgress progress=null) {
             var url=GitHubLink.Normalize(remote);
-            RunRemote(project,url,true);
+            RunRemote(project,url,true,progress);
             return url;
         }
         public object CheckRemote(string project,string remote) {
@@ -403,7 +403,7 @@ namespace PartTree {
         // Bind the transaction to the active worktree and its current parent.
         // If the NAS rejects a transfer the old branch refs and index stay put.
         internal delegate string Publisher(Store source,Project project,Commit commit,Map ids,List<Store.Entry> files);
-        internal Index Upload(string json,string project,string version,string token,string key,Publisher destination) {
+        internal Index Upload(string json,string project,string version,string token,string key,Publisher destination,TransferProgress progress=null) {
             var state=Parse(store.Load());
             var old=Real(state)[Safe(project)];
             var next=Real(Parse(json))[project];
@@ -420,12 +420,14 @@ namespace PartTree {
             if(next.releases.Length!=old.releases.Length||next.branches.Length!=old.branches.Length)
                 throw new IOException("上传不能同时发布正式版或修改其他分支。");
             using(var stage=new Store.UploadStage(store,token)){
-                if(stage.content.Snapshot(token)!=key)throw new IOException("上传期间文件有变化，请重新核对后上传。");
+                if(stage.content.Snapshot(token,null,null,progress)!=key)throw new IOException("上传期间文件有变化，请重新核对后上传。");
+                TransferProgress.Status(progress,"核对 Git 清单和父版本");
                 return SaveCore(json,prepared=>{
                     var ids=prepared.git[project];
                     var repo=DirectoryOf(project);
                     var files=ReadFiles(repo,ids[version],key,stage.scratch);
                     if(destination!=null)destination(stage.content,next,c,ids,files);
+                    TransferProgress.Status(progress,"更新本机分支和版本索引");
                     stage.Promote(key,repo);
                 },false,stage,project);
             }

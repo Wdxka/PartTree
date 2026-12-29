@@ -8,6 +8,17 @@ namespace PartTree {
         string version,manifest,oid;
         bool offline,delay;
         internal string selection;
+        // Let the WebView capture a real mid-stream frame, even on a fast SSD.
+        // Only enabled by --self-test. A failed assertion cannot hang a worker.
+        internal sealed class Observation {
+            internal string action;
+            internal readonly System.Threading.Tasks.TaskCompletionSource<bool> release=new System.Threading.Tasks.TaskCompletionSource<bool>();
+            internal void Observe(TransferProgress.Update data) {
+                if(data.action==action&&data.length>=1048576&&data.bytes>=data.length*3/5&&data.bytes<data.length)
+                    release.Task.Wait(6000);
+            }
+        }
+        internal Observation observation;
         public object Change(string step,Store local,string token) {
             if(!Program.Testing)throw new InvalidOperationException();
             if(step=="pick-folder"||step=="pick-cad") {
@@ -20,6 +31,11 @@ namespace PartTree {
                 return selection;
             }
             if(step=="delay"){delay=true;return true;}
+            if(step=="observe"||step=="resume"){
+                if(observation!=null)observation.release.TrySetResult(true);
+                observation=step=="observe"?new Observation{action=token}:null;
+                return true;
+            }
             if(step=="offline"||step=="online"){offline=step=="offline";return true;}
             if(step=="edit"||step=="read") {
                 var dir=local.Folder(token);
