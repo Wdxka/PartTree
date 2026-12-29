@@ -46,7 +46,7 @@ PartTree $version  ·  Windows x64 测试版
 「项目文件」和「设计评审」中可预览原生 SW 文件。SW 模型预览 MOD 已内置，在「扩展模块」中可停用或重新启用。
 预览图使用本机 SW 缩略图组件。交互查看需要 64 位 eDrawings。详见 SW 模型预览 MOD 使用说明.md。
 需要 .NET Framework 4.8、Microsoft Edge WebView2 Runtime、Git for Windows 及 Git Credential Manager。
-请只在有权限的共享目录中测试。旧版自动共享已停用。共享会传输该版本的完整项目文件，包括表格和文档，上传前核对目录范围及接收地址。
+请只在有权限的共享目录中测试。NAS 默认比对 JSON 清单，仅上传新增或内容变化的文件。共享成员可取用完整版本，包括表格和文档，上传前核对目录范围及接收地址。
 在 SolidWorks 2024 中完成模型重建与装配引用核对。需要时在「SW 保存保护」中按文件确认轻量自动保存。反馈将公开发布，请勿提交敏感资料。
 双人协作、手动整理和交付流程见 PartTree-NAS-试用说明.md。
 

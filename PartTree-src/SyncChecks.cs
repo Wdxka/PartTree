@@ -225,6 +225,10 @@ namespace PartTree {
                 "chunk counters for one large file and a separate read-back pass");
             events.Clear();
             share.Publish(c.store,c.git,c.project.id,c.Last.id,c.Last.key,meter);
+            Check(events.Any(x=>x.unit=="nasDelta"&&x.total==0&&x.index==2)&&events.All(x=>x.action!="上传文件"&&x.action!="核对 NAS 已有内容"),
+                "JSON manifest reuses existing files without CAD read-back");
+            events.Clear();
+            share.Publish(c.store,c.git,c.project.id,c.Last.id,c.Last.key,meter,true);
             Check(events.Any(x=>x.action=="核对 NAS 已有内容"&&x.bytes>0)&&events.All(x=>x.action!="上传文件"),
                 "repeated publish is shown as verification, not another transfer");
             events.Clear();

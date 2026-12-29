@@ -173,10 +173,33 @@
   test(noteItem.right==='S08'&&proj().tasks.tasks.some(t=>t.id===noteItem.taskId&&t.sourceRef==='S08'&&t.reason===noteItem.note),'需修改的会议结论关联版本并生成任务');
   await action('meetingTask',noteItem.taskId);await until(()=>taskDoc()?.querySelector('dialog[open]')?.textContent.includes('密封圈压缩量'));
   test(taskDoc().querySelector('dialog').textContent.includes(noteItem.taskId),'评审纪要直达任务详情');
-  await action('demo');await until(()=>taskDoc()?.getElementById('rr-scene')?.childNodes.length>0);
-  await screen('assembly');taskDoc().getElementById('demo-tab-branch').click();
-  test(!taskDoc().getElementById('demo-branch').hidden,'装配预览与分支演练切换');
-  await screen('exercise');
+  const initialSample=structuredClone(proj());
+  await action('demo');await action('guideStart');
+  test(proj().demo&&!$('guideBar').hidden&&page==='tree','引导直接进入示例项目版本历史');
+  await action('guideNext');await until(()=>!!$('page').querySelector('tbody tr'));
+  test(!!$('fileRows').querySelector('.guide-target[data-act=cadLinks]'),'引导高亮上壳关联文件');
+  await screen('guide-files');
+  await action('guideNext');test($('dialog').textContent.includes('上壳.SLDDRW'),'引导核对上壳配套图纸');closeModal();
+  await action('guideNext');test($('title').classList.contains('guide-target'),'分支名称输入引导');
+  $('title').value='上壳开孔练习';$('title').dispatchEvent(new Event('input',{bubbles:true}));
+  test(!!$('dialog').querySelector('.guide-target[data-act=newOK]'),'填写后引导确认创建');
+  await action('newOK');
+  test(guideState().cmd==='commit','完成练习分支进入提交');
+  await action('guideNext');$('title').value='上壳开孔加宽';await action('onlyCommit');
+  await action('guideNext');await action('guideNext');
+  test(page==='check'&&guideState().cmd==='approve','仅提交后补申请并进入审核');
+  await screen('guide-review');
+  await action('guideNext');await action('approveOK');await action('guideNext');
+  $('title').value='练习打样';
+  for(const el of document.querySelectorAll('.release-checklist input[id^=releaseCheck]'))el.checked=true;
+  await action('releaseOK');
+  test(guideState().cmd==='file'&&guide.round===2&&page==='tree'&&proj().releases.at(-1).name==='练习打样','发布完成自动重置并保留正式版');
+  await screen('guide-reset');
+  await action('guideNext');await until(()=>!!$('fileRows')?.querySelector('.guide-target'));
+  await action('guideNext');closeModal();
+  test(guideState().cmd==='new'&&guide.branches.has(work().id),'再次练习不会沿用上一轮任务进度');
+  await action('guideExit');test($('guideBar').hidden,'结束引导');
+  db.projects[db.projects.indexOf(proj())]=initialSample;await persist();resetView();render();
   await action('check');await action('reject','first');
   denied=false;try{await action('rejectOK')}catch(e){denied=e.message.includes('必填')}
   test(denied&&proj().reviews[0].status==='待审核','空白驳回理由拦截');
@@ -186,6 +209,9 @@
   test(current().user===env.user,'实际项目采用 GitHub 登录名记录版本作者');
   test(!proj().demo&&current().count===2,'导入中文子目录与临时文件过滤');
   test(/^[a-f0-9]{40}$/.test(oidOf(current()))&&gitCache.get(proj().id)?.heads?.main==='R01','初始化本地 Git 仓库与主线');
+  const guideOrigin=proj().id;
+  await action('demo');await action('guideStart');await action('guideExit');
+  test(proj().id===guideOrigin&&!proj().demo&&$('guideBar').hidden,'从练习返回实际项目');
   await action('sw');
   test(!swView&&!$('swFile').textContent.includes('上壳')&&!($('page').querySelector('[data-act=swArmForm]')),'进入 SW 页面时不连接或授权');
   await action('refresh');
@@ -295,6 +321,7 @@
   const timed=await rpc('swAdvance');
   test(timed.armed&&!timed.warn&&timed.lastSaved&&swView.lastSaved===timed.lastSaved&&$('swMessage').textContent.includes('已保存到工作目录'),'空闲模拟写回后状态与界面一致');
   await screen('sw-saved');
+  await until(()=>!watching&&!pending.size);
   test((await rpc('swAdvance')).status.includes('没有待保存')&&!proj().commits.some(c=>c.auto),'无修改跳过写入，保存文件不直接创建项目版本');
   await action('swStop');await action('tree');
   await until(()=>localDiff()?.changes.length===1&&!watching);
@@ -361,6 +388,7 @@
    await until(()=>previewSession?.frame.dataset.state===state);
    test(previewSession.frame.sandbox.value==='allow-scripts'&&!previewSession.frame.contentDocument,'预览图在隔离页面中显示 · '+state)
   };
+  await until(()=>!watching&&!saving&&!busy);
   await action('tree');
   test(!!document.querySelector('[data-act=previewVersion]'),'真实工程的版本详情提供模型预览入口');
   await action('file');await until(()=>$('fileRows')?.querySelector('[data-act=previewFile]'));
@@ -582,7 +610,7 @@
   await hideProject(originalProject);
   test(proj().id===peerProject&&!relatedProjects(proj(),{p:'上壳.SLDPRT'}).some(p=>p.id===originalProject),'关联项目不再显示已移除的项目');
   await hideProject(peerProject);
-  test(!proj()&&removedProjectCount()===3&&document.querySelector('.empty-workspace [data-act=import]')&&$('nav').querySelector('[data-act=remoteConnect]')&&$('refresh').hidden,'移除全部项目后保留导入、连接和恢复入口');
+  test(!proj()&&removedProjectCount()===3&&document.querySelector('.empty-workspace [data-act=import]')&&$('page').querySelector('[data-act=remoteConnect]')&&$('page').querySelector('[data-act=projectBin]')&&$('refresh').hidden,'移除全部项目后保留导入、连接和恢复入口');
   await screen('projects-empty');
   await action('remoteConnect');await action('remoteKind','folder');
   test(['#dialog','#dialog .body','.remote-panel','#dialog .actions'].every(x=>{const el=document.querySelector(x);return el&&el.clientWidth>=el.scrollWidth}),'深色大字号下远端连接窗口不溢出');
@@ -715,16 +743,16 @@
   };
   const noOverflow=()=>['#dialog','#dialog .body','.remote-panel','#dialog .actions'].every(x=>{const el=document.querySelector(x);return el&&el.clientWidth>=el.scrollWidth});
   await action('projectRemoveOK','sample');
-  test(!proj()&&$('remoteNav')?.dataset.act==='remoteConnect'&&document.querySelector('.empty-workspace [data-act=remoteConnect]'),'空工作区侧栏和中央都可直接连接');
+  test(!proj()&&!$('remoteNav')&&!$('rail').querySelector('[data-act=remoteConnect]')&&$('switcher').querySelector('[data-act=switch]')&&document.querySelector('.empty-workspace [data-act=remoteConnect]'),'空工作区只在中央显示远端连接，侧栏保留切换项目');
   $('toast').hidden=true;await screen('remote-empty');
   document.dispatchEvent(new KeyboardEvent('keydown',{key:'F1',bubbles:true,cancelable:true}));
   await until(()=>$('flowImage')?.complete&&$('flowImage').naturalWidth>0);
-  test($('usageMap').dataset.step==='0'&&$('flowImage').naturalHeight===634,'F1 从空工作区打开正确的接入流程');
+  test($('usageMap').dataset.step==='0'&&$('flowImage').naturalHeight===632,'F1 从空工作区打开正确的接入流程');
   await screen('flow-connect');
-  for(let index=1;index<4;index++){
+  for(let index=1;index<5;index++){
    await action('flowStep',String(index));
    await $('flowImage').decode();
-   test($('flowImage').naturalHeight===[634,676,652,2196][index]&&$('usageMap').querySelector('[aria-pressed=true]').dataset.id===String(index),'流程图阶段切换 '+index);
+   test($('flowImage').naturalHeight===[632,632,632,632,2784][index]&&$('usageMap').querySelector('[aria-pressed=true]').dataset.id===String(index),'流程图阶段切换 '+index);
    await screen('flow-'+index)
   }
   await action('flowZoom');test($('flowScroll').scrollWidth>$('flowScroll').clientWidth,'流程图可放大查看');
@@ -833,6 +861,7 @@
   await action('remoteOpen');await action('remoteHistory');
   test(selected==='S01'&&$('detail').textContent.includes('designer')&&!$('detail').querySelector('[data-act=apply]'),'跟踪版本显示真实来源且不能直接送审');
   await screen('remote-history');
+  await until(()=>!watching&&!saving&&!busy);
   await action('remoteOpen');await action('remoteAutoOn');test(!tracked.remote.auto,'打开确认框不会提前开自动拉取');
   await action('remoteAutoYes');test(tracked.remote.auto,'确认开启项目级自动拉取');closeModal();
   await fixtureRemote(3);await remoteTick();
@@ -849,6 +878,7 @@
   await action('remoteOpen');await action('remotePull');
   test(!!$('dialog').querySelector('[data-act=remotePullOlder]'),'拉取较早的版本前需要再次确认');
   closeModal();await fixtureRemote(4);await remoteTick();
+  await until(()=>!watching&&!saving&&!busy);
   await action('signOut');await signIn('remote-member');tracked=proj();
   test(tracked.id===firstRemote&&tracked.remote.auto&&remoteBase(tracked).id==='S02'&&work().token===firstCopy,'重新登录恢复来源、基准、自动设置与工作目录');
   await action('projectRemoveOK',firstRemote);await fixtureRemote(5);await remoteTick();
@@ -1023,6 +1053,18 @@
   test(nasView.rows.filter(x=>x.record.projectId===sharedId&&x.record.version==='S01').length===2,'乱序共享后双方同号版本在同一项目中并存');
   await switchUser('design-alpha');await action('nas');await until(()=>!nasView.loading);
   const chooseFetch=()=>nasView.rows.find(x=>x.record.oid===nextOid).id;
+  const groupToggle=()=>$('nasRows').querySelector('[data-act=nasToggle][data-id="'+CSS.escape(sharedId)+'"]');
+  test(groupToggle()?.getAttribute('aria-expanded')==='false'&&$('nasRows').querySelectorAll('tbody tr').length===new Set(nasView.rows.map(x=>x.record.projectId)).size,'NAS 默认每项目仅显示最近一条版本');
+  $('toast').hidden=true;await screen('nas-folded');
+  groupToggle().click();await until(()=>groupToggle()?.getAttribute('aria-expanded')==='true');
+  await reloadNas(true);
+  test(groupToggle().getAttribute('aria-expanded')==='true'&&!!$('nasRows').querySelector('.nas-older'),'刷新保留项目展开状态');
+  await screen('nas-expanded');
+  await action('nasToggle',sharedId);
+  $('nasFind').value='S01';$('nasFind').dispatchEvent(new Event('input'));
+  test($('nasRows').querySelectorAll('tbody tr').length>=2,'搜索直接展示折叠内同号版本');
+  $('nasFind').value='';$('nasFind').dispatchEvent(new Event('input'));
+  test(groupToggle().getAttribute('aria-expanded')==='false','清空搜索恢复折叠');
   $('nasFind').value='手持终端';$('nasFind').dispatchEvent(new Event('input'));
   test(!!$('nasRows').querySelector('[data-act=nasFetch]')&&$('nasRows').querySelector('[data-act=showExisting]'),'共享列表区分已收取与可收取的同号版本');
   $('toast').hidden=true;await screen('sync-list');
@@ -1225,6 +1267,7 @@
   await action('nas');await until(()=>!nasView.loading);
   const sharedLarge=nasView.rows.find(x=>x.record.oid===largeOid);
   await action('nasShare');
+  $('nasVerifyAll').checked=true;
   await observeTransfer('核对 NAS 已有内容',()=>action('nasSend'),'#transferShelf','queue',async()=>{
    test(!busy&&!!nasView.sending,'队列核对重复内容时不阻塞工作区');
    await action('nasPending');

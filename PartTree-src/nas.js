@@ -1,6 +1,6 @@
 let incoming=null;
 const emptyQueue=()=>({items:[],rules:[]});
-const nasView={queue:emptyQueue(),queueError:'',sending:'',checking:false,loading:false,last:'',error:'',rows:[],rejected:0,query:'',draft:null,generation:0,request:0};
+const nasView={expanded:new Set(),queue:emptyQueue(),queueError:'',sending:'',checking:false,loading:false,last:'',error:'',rows:[],rejected:0,query:'',draft:null,generation:0,request:0};
 const nasName=()=>{const p=String(env.nas||'').replace(/[\\/]+$/,'');const a=p.split(/[\\/]/);return a.at(-1)||'NAS 共享'};
 const nasSyncState=()=>!env.nas?['未配置','amber']:nasView.sending?['正在上传','gray']:nasView.loading?['正在读取','gray']:nasView.error?[nasView.last?'离线缓存':'无法连接','amber']:nasView.last?['已连接','good']:['等待读取','gray'];
 const onThisNas=item=>!!item&&item.root.toLowerCase()===env.nas.toLowerCase();
@@ -22,6 +22,9 @@ function queueStatus(){
  for(const el of document.querySelectorAll('[data-act=nasAddress],[data-act=nasAuto],[data-act=nasShare],[data-act=nasCheck],[data-act=nasTake],[data-act=nasBranch],[data-act=nasFetch]'))
   el.disabled=!!n.sending||n.checking||(n.loading&&['nasShare','nasCheck','nasTake','nasBranch','nasFetch'].includes(el.dataset.act))||(!!n.error&&['nasTake','nasBranch','nasFetch'].includes(el.dataset.act));
 }
+function deltaLabel(u){
+ return '新增上传 '+u.count+' 个文件 · '+transferSize(u.total)+'，复用 '+u.index+' 个已有内容（清单另计）'
+}
 async function queueCall(cmd,data={}){
  const n=nasView,generation=n.generation;
  if(n.checking||n.sending)throw Error('正在处理共享队列，请稍候。');
@@ -31,6 +34,7 @@ async function queueCall(cmd,data={}){
  const row=item?backgroundTransfer('准备共享到 NAS',context):null;
  const report=row?update=>{
   if(generation!==n.generation||n.sending!==data.item)return;
+  if(update.unit==='nasDelta')item.delta=deltaLabel(update);
   row.update(update);n.progress={update,context};
   if($('dialog').open)showTransfer($('queueProgress'),update,context)
  }:null;
@@ -99,7 +103,13 @@ function nasList(){
  if(page!=='nas'||!proj()||!$('nasRows'))return;
  const n=nasView,q=n.query.toLowerCase().trim();
  const rows=n.rows.filter(({record:r})=>[r.project,r.version,r.branch,r.title,r.author,r.oid].join(' ').toLowerCase().includes(q));
- $('nasCount').textContent=n.error&&!n.last?'共享列表不可用':rows.length+(n.error?' 个缓存版本':' 个共享版本');
+ const groups=new Map();
+ for(const row of rows){
+  const key=row.record.projectId;
+  if(!groups.has(key))groups.set(key,[]);
+  groups.get(key).push(row)
+ }
+ $('nasCount').textContent=n.error&&!n.last?'共享列表不可用':groups.size+' 个项目 · '+rows.length+(n.error?' 个缓存版本':' 个共享版本');
  $('nasInfo').textContent=[n.error?(n.last?'当前显示 '+n.last+' 的缓存。':'')+n.error:'',n.rejected?'已跳过 '+n.rejected+' 条异常记录。':''].join(' ').trim();
  $('nasInfo').hidden=!$('nasInfo').textContent;
  const p=proj(),ids=db.git?.[p.id]||{},known=new Map();
@@ -113,12 +123,24 @@ function nasList(){
   return c&&c.key===r.key?btn('showExisting','本机 '+c.id,'ok','small link',c.id):btn('nasFetch','收取分支','cloud','small',id)
  };
  const scroll=$('nasRows').scrollTop;
+ const focused=document.activeElement?.closest('[data-act=nasToggle]')?.dataset.id;
+ const groupRows=([key,list])=>{
+  const open=!!q||n.expanded.has(key),name=list[0].record.project;
+  const heading=list.length>1&&!q
+   ?`<button type="button" class="nas-toggle" data-act="nasToggle" data-id="${esc(key)}" aria-expanded="${open}" aria-label="${open?'收起':'展开'} ${esc(name)} 的 ${list.length} 个版本">${icon('right')}<b>${esc(name)}</b><span>${list.length} 版</span></button>`
+   :`<b>${esc(name)}</b>`;
+  return (open?list:list.slice(0,1)).map(({id,record:r},i)=>`<tr class="${i?'nas-older':'nas-recent'}"><td>
+   ${i?'':heading}
+   <div class="nas-version">${tag(r.version)}<span>${esc(r.title)}</span></div>
+   <small class="mono">${esc(r.oid.slice(0,12))}</small></td>
+   <td>${esc(r.branch)}<small>${esc(r.author)}</small></td><td>${esc(new Date(r.time).toLocaleString('zh-CN',{hour12:false}))}</td>
+   <td>${r.count} 件<small>${size(r.bytes)}</small></td><td><div class="row wrap nas-actions">${fetchAction(id,r)}${btn('nasTake','取出副本','','small link',id)}${p.demo?'':btn('nasBranch','接为工作分支','','small link',id)}</div></td></tr>`).join('')
+ };
  $('nasRows').innerHTML=rows.length?`<table class="table"><thead><tr><th>项目与版本</th><th>分支 / 提交人</th><th>提交时间</th><th>文件</th><th>操作</th></tr></thead><tbody>
- ${rows.map(({id,record:r})=>`<tr><td><div class="row wrap">${tag(r.version)}<b>${esc(r.project)}</b></div><div>${esc(r.title)}</div><small class="mono">${esc(r.oid.slice(0,12))}</small></td>
- <td>${esc(r.branch)}<small>${esc(r.author)}</small></td><td>${esc(new Date(r.time).toLocaleString('zh-CN',{hour12:false}))}</td>
- <td>${r.count} 件<small>${size(r.bytes)}</small></td><td><div class="row wrap nas-actions">${fetchAction(id,r)}${btn('nasTake','取出副本','','small link',id)}${p.demo?'':btn('nasBranch','接为工作分支','','small link',id)}</div></td></tr>`).join('')}</tbody></table>`:
+ ${Array.from(groups,groupRows).join('')}</tbody></table>`:
  empty(n.error?'暂时无法读取共享列表':q?'未找到匹配的版本':n.loading?'正在读取版本记录…':n.rejected?'没有通过校验的版本记录，请检查共享库。':'目录已连接，尚未共享版本。请从本地项目的版本详情中选择要共享的版本。');
  $('nasRows').scrollTop=scroll;
+ if(focused)$('nasRows').querySelector('[data-act=nasToggle][data-id="'+CSS.escape(focused)+'"]')?.focus({preventScroll:true});
  nasStatus()
 }
 async function reloadNas(timed=false){
@@ -159,6 +181,11 @@ function nasPage(){
  if(nasView.loading||nasView.sending||nasView.checking)nasList();else return reloadNas()
 }
 async function nasAction(a,id){
+ if(a==='nasToggle'){
+  const expanded=nasView.expanded;
+  if(expanded.has(id))expanded.delete(id);else expanded.add(id);
+  nasList();return
+ }
  if(!env.nas&&(a==='refresh'||a==='nasShare'))a='nasAddress';
  if(a==='refresh'){await serviceNas(false);await syncCollabRead();if(proj()?.remote)await remoteCheck(proj());return;}
  if(a==='nasPending')return pendingDialog();
@@ -191,7 +218,7 @@ async function nasAction(a,id){
  if(a==='nasAddressSave'){
   const address=$('nasAddressInput')?.value||'';
   const changed=await rpc('nasSet',{address});
-  env.nas=changed.address;const currentProject=proj();if(currentProject){currentProject.collabRevision=0;currentProject.collabReviews=[];currentProject.collabQueued=false;currentProject.collabError=''};nasView.generation=changed.generation;nasView.loading=false;nasView.last='';nasView.error='';nasView.rows=[];nasView.rejected=0;nasView.query='';nasView.draft=null;nasView.request++;if(currentProject&&!currentProject.demo)syncCollabRead();
+  env.nas=changed.address;const currentProject=proj();if(currentProject){currentProject.collabRevision=0;currentProject.collabReviews=[];currentProject.collabQueued=false;currentProject.collabError=''};nasView.expanded.clear();nasView.generation=changed.generation;nasView.loading=false;nasView.last='';nasView.error='';nasView.rows=[];nasView.rejected=0;nasView.query='';nasView.draft=null;nasView.request++;if(currentProject&&!currentProject.demo)syncCollabRead();
   closeModal();render();toast('已保存共享地址，其他地址的待传版本将暂停。');return;
  }
  if(nasView.loading||nasView.sending)throw Error('正在访问 NAS，请稍候。');
@@ -208,23 +235,24 @@ async function nasAction(a,id){
   const count=localDiff()?.changes.length||0;
   nasView.draft={...refOf(c),oid:oidOf(c),generation:nasView.generation};
   modal('共享所选版本',`<h3>${esc(p.name)}　·　${esc(c.id)}　·　${esc(branch(c.b).name)}</h3>
-  <p>${esc(c.title)}</p><div class="note">${esc(env.nas)}<br>${c.count} 个文件　·　${size(c.bytes)}</div>
+  <p>${esc(c.title)}</p><div class="note">${esc(env.nas)}<br>版本总量 ${c.count} 个文件　·　${size(c.bytes)}（含复用文件）</div>
   ${p.shareId&&c.b==='main'?'<div class="note">这份主线来自本机副本，将共享为「副本主线 · '+esc(p.id.slice(0,10))+'」，原项目的主线订阅保持不变。</div>':''}
   <div class="note"><b>仅共享已存版本 ${esc(c.id)}</b>，不含工作目录中尚未上传的修改。${count?'<br>当前工作目录有 '+count+' 项变更待上传。':''}</div>
-  <p>将所选版本的全部项目文件、相对路径、提交人和版本说明复制至此目录。有读取权限的成员可以取用。</p>
+  <p>默认只比对 JSON 清单，上传新增或内容改变的文件。改名、移除只更新版本清单。共享记录包含相对路径、提交人和版本说明。</p>
+  <label class="row"><input type="checkbox" id="nasVerifyAll">完整校验并补传缺失文件（怀疑 NAS 文件丢失时使用）</label>
   <p class="hint">共享所选快照及关联提交编号。其他历史图纸、任务和本机路径不会上传。断网时保留在本机队列，联网后自动重试。</p>`,btn('cancel','取消')+(count?btn('commit','改为上传变更','up'):'')+btn('nasSend','确认共享 '+esc(c.id),'','primary'));return
  }
  if(a==='nasSend'){
   const ref=nasView.draft;
   if(!ref||ref.generation!==nasView.generation||ref.project!==proj().id||ref.version!==current().id)throw Error('所选版本或 NAS 地址有变化，请重新选择。');
-  const result=await queueCall('nasEnqueue',ref);
+  const result=await queueCall('nasEnqueue',{...ref,verifyAll:$('nasVerifyAll')?.checked?'yes':'no'});
   const item=result.items.find(i=>onThisNas(i)&&i.project===ref.project&&i.oid===ref.oid&&i.version===ref.version);
   nasView.draft=null;closeModal();nasView.query='';
   const offline=!!nasView.error;
   const transfer=offline?null:uploadItem(item);
   if(page!=='nas'){page='nas';render()}
   if(!transfer){toast(ref.version+' 已加入待传队列，联网后将自动重试。');return}
-  if(await transfer)toast('版本 '+ref.version+' 已共享到 NAS。');return
+  if(await transfer)toast('版本 '+ref.version+' 已共享。'+(item.delta||''));return
  }
  if(a==='nasFetch')return previewFetch(id);
  if(a==='nasFetchOK')return confirmFetch();

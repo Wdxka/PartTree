@@ -81,13 +81,13 @@ namespace PartTree {
                 return TransferProgress.Digest(src,report);
             }
         }
-        static void WriteOnce(string dir,string hash,string suffix,long length,Func<Stream> source,TransferProgress.Batch batch=null) {
+        static bool WriteOnce(string dir,string hash,string suffix,long length,Func<Stream> source,TransferProgress.Batch batch=null) {
             RequireHash(hash);
             Guard(dir,true);
             string target=Path.Combine(dir,hash+suffix);
             if(File.Exists(target)) {
                 if(Digest(target,length,batch==null?null:batch.Pass("核对 NAS 已有内容"))!=hash)throw new InvalidDataException("共享库已有同名但损坏的内容，未覆盖。");
-                return;
+                return false;
             }
             string temp=Path.Combine(dir,".tmp-"+Guid.NewGuid().ToString("N"));
             bool owned=false;
@@ -107,6 +107,7 @@ namespace PartTree {
                 catch(IOException) {
                     if(!File.Exists(target)||Digest(target,length)!=hash)throw;
                 }
+                return true;
             } finally { if(owned)File.Delete(temp); }
         }
         static string Read(string dir,string hash,int maxBytes) {
@@ -202,14 +203,56 @@ namespace PartTree {
             cache=next;
             return new Listing{rows=rows,rejected=rejected};
         }
-        public string Publish(Store store,GitVault git,string project,string version,string key,TransferProgress progress=null) {
+        // Manifest publication follows all object writes. A manifest is the
+        // immutable receipt for its contents, including after a client restart.
+        // Walk local ancestry first, skipping commits never shared to this NAS.
+        HashSet<string> JsonBaseline(GitVault.Project p,GitVault.Commit current,Record target) {
+            var known=new HashSet<string>(StringComparer.Ordinal);
+            var visited=new HashSet<string>();
+            var keys=new HashSet<string>();
+            var commits=p.commits.ToDictionary(x=>x.id);
+            var pending=new Queue<GitVault.Commit>();
+            pending.Enqueue(current);
+            while(pending.Count>0){
+                var node=pending.Dequeue();
+                if(!visited.Add(node.id))continue;
+                RequireHash(node.key);
+                if(keys.Add(node.key)){
+                    try{
+                        var entries=Store.Json().Deserialize<List<Store.Entry>>(Read(manifests,node.key,MaxManifest));
+                        CheckFiles(entries);
+                        foreach(var e in entries)known.Add(e.h);
+                        // A merge can reuse files from either of its parents.
+                        if(node==current)return known;
+                        continue;
+                    }catch(FileNotFoundException){ /* local-only snapshot */ }
+                }
+                foreach(var parent in node.parents??new string[0]){
+                    GitVault.Commit ancestor;
+                    if(commits.TryGetValue(parent,out ancestor))pending.Enqueue(ancestor);
+                }
+            }
+            if(known.Count==0){
+                // Independent histories can share a project. Use a published
+                // JSON snapshot only for deduplication, never to infer parents.
+                var baseline=new NasStore(Root).List(false).rows.Select(x=>x.record)
+                    .Where(x=>x.projectId==target.projectId)
+                    .OrderByDescending(x=>x.branch==target.branch).ThenByDescending(x=>x.time,StringComparer.Ordinal).FirstOrDefault();
+                if(baseline!=null){
+                    try{foreach(var e in ReadManifest(baseline))known.Add(e.h);}
+                    catch(FileNotFoundException){ /* no reusable JSON */ }
+                }
+            }
+            return known;
+        }
+        public string Publish(Store store,GitVault git,string project,string version,string key,TransferProgress progress=null,bool verifyAll=false) {
             var state=Store.Json().Deserialize<GitVault.State>(store.Load());
             var p=state.projects.Single(x=>!x.demo&&x.id==project);
             var c=p.commits.Single(x=>x.id==version&&x.key==key);
             var files=git.Files(project,version,key);
-            return PublishPrepared(store,p,c,state.git[p.id],files,progress);
+            return PublishPrepared(store,p,c,state.git[p.id],files,progress,verifyAll);
         }
-        internal string PublishPrepared(Store store,GitVault.Project p,GitVault.Commit c,Dictionary<string,string> ids,List<Store.Entry> files,TransferProgress progress=null) {
+        internal string PublishPrepared(Store store,GitVault.Project p,GitVault.Commit c,Dictionary<string,string> ids,List<Store.Entry> files,TransferProgress progress=null,bool verifyAll=false) {
             var key=c.key;
             CheckFiles(files);
             var manifest=Program.Utf.GetBytes(store.Manifest(key));
@@ -224,7 +267,7 @@ namespace PartTree {
             r.links=SharedGraph.Links(p,ids,c);
             Validate(r);
             TransferProgress.Status(progress,"连接 NAS 并核对共享位置");
-            Connect();Make(area);Make(records);Make(manifests);Make(objects);
+            Connect();Make(area);Make(records);Make(manifests);
             var json=Store.Json();
             var fields=json.Deserialize<Dictionary<string,object>>(json.Serialize(r));
             if(r.baseKey==null)fields.Remove("baseKey");
@@ -240,15 +283,25 @@ namespace PartTree {
             if(data.Length>MaxRecord)throw new InvalidDataException("版本信息过长，请缩短说明后重试。");
             var id=Program.Hash(data);
             var unique=files.GroupBy(x=>x.h).Select(g=>g.First()).ToList();
-            var batch=new TransferProgress.Batch(progress,"上传并校验 NAS 文件",unique);
-            foreach(var f in unique) {
+            TransferProgress.Status(progress,verifyAll?"准备完整校验":"比对 NAS 版本 JSON 清单");
+            var known=verifyAll?new HashSet<string>():JsonBaseline(p,c,r);
+            var delta=unique.Where(f=>!known.Contains(f.h)).ToList();
+            var folders=new HashSet<string>();
+            long sent=0;
+            int written=0;
+            if(delta.Count>0)Make(objects);
+            var batch=new TransferProgress.Batch(progress,verifyAll?"完整校验 NAS 文件":"上传 JSON 清单中的新增与修改",delta);
+            foreach(var f in delta){
                 batch.Start(f);
-                var source=store.ObjectPath(f.h);
                 var folder=Path.Combine(objects,f.h.Substring(0,2));
-                Make(folder);
-                WriteOnce(folder,f.h,"",f.size,()=>{Guard(source,false);return File.OpenRead(source);},batch);
+                if(folders.Add(folder))Make(folder);
+                var source=store.ObjectPath(f.h);
+                if(WriteOnce(folder,f.h,"",f.size,()=>{Guard(source,false);return File.OpenRead(source);},batch)){
+                    sent+=f.size;written++;
+                }
             }
             batch.Finish();
+            if(progress!=null)progress.Report(new TransferProgress.Update{stage="文件增量完成",unit="nasDelta",total=sent,count=written,index=unique.Count-written,done=sent,complete=true});
             TransferProgress.Status(progress,"发布并核对 NAS 版本记录");
             WriteOnce(manifests,key,".json",manifest.Length,()=>new MemoryStream(manifest,false));
             WriteOnce(records,id,".json",data.Length,()=>new MemoryStream(data,false));

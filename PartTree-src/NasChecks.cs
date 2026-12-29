@@ -194,6 +194,37 @@ namespace PartTree {
             string brokenArea = Path.Combine(brokenRoot, "PartTree-v1");
             RejectInvalidPaths(broken, receiver, brokenArea, NewDirectory(Program.Home, "bad-path"), row.record, files.First());
 
+            var deltaRoot=NewDirectory(Program.Home,"delta");
+            var deltaShare=new NasStore(deltaRoot);
+            var changes=new List<TransferProgress.Update>();
+            var meter=new TransferProgress(changes.Add,0);
+            deltaShare.Publish(sender,git,project.id,version.id,version.key,meter);
+            Require(changes.Any(x=>x.unit=="nasDelta"&&x.total==22&&x.count==2),"First upload size");
+            var workCopy=deltaShare.Take(receiver,id,NewDirectory(Program.Home,"delta-work"));
+            File.WriteAllText(Path.Combine(workCopy,@"零件\上壳.SLDPRT"),"edit part",Program.Utf);
+            var nextKey=sender.Snapshot(sender.Register(workCopy));
+            var next=new GitVault.Commit{id="R02",b="main",key=nextKey,title="One edit",user=version.user,time=version.time,parents=new[]{"R01"}};
+            var plan=json.Deserialize<GitVault.Project>(json.Serialize(project));
+            plan.commits=new[]{version,next};
+            var ids=new Dictionary<string,string>(state.git[project.id]);
+            ids["R02"]=new string('a',40);
+            changes.Clear();
+            var assembly=files.Single(f=>f.p.EndsWith(".SLDASM",StringComparison.OrdinalIgnoreCase));
+            var locked=Path.Combine(deltaRoot,"PartTree-v1","objects",assembly.h.Substring(0,2),assembly.h);
+            using(File.Open(locked,FileMode.Open,FileAccess.Read,FileShare.None)){
+                new NasStore(deltaRoot).PublishPrepared(sender,plan,next,ids,sender.Files(nextKey),meter);
+            }
+            Require(changes.Any(x=>x.unit=="nasDelta"&&x.count==1&&x.total==9&&x.index==1)&&
+                !changes.Any(x=>x.action=="核对 NAS 已有内容"),"Expected 9 bytes uploaded, no full read of unchanged assembly");
+            var actual=Directory.GetFiles(Path.Combine(deltaRoot,"PartTree-v1","objects"),"*",SearchOption.AllDirectories);
+            Require(actual.Length==3&&actual.Sum(x=>new FileInfo(x).Length)==31,"Unexpected physical object growth");
+            changes.Clear();
+            using(File.Open(locked,FileMode.Open,FileAccess.Read,FileShare.None)){
+                new NasStore(deltaRoot).PublishPrepared(sender,plan,next,ids,sender.Files(nextKey),meter);
+            }
+            Require(changes.Any(x=>x.unit=="nasDelta"&&x.count==0&&x.total==0&&x.index==2)&&
+                !changes.Any(x=>x.action=="核对 NAS 已有内容"),"Cold repeat should skip all objects");
+            Console.WriteLine("PASS cold JSON delta with unchanged assembly locked: first 22 B, same-size edit 9 B, repeat 0 B; 31 B stored across 2 snapshots.");
             var chosen = files.First();
             string path = Path.Combine(brokenArea, "objects", chosen.h.Substring(0,2), chosen.h);
             var payload = File.ReadAllBytes(path);
@@ -208,10 +239,10 @@ namespace PartTree {
             }
             Require(failed && Directory.GetDirectories(denied).All(folder => folder.EndsWith(".partial")),
                 "Damaged data produced a completed copy.");
-            ExpectInvalid(() => broken.Publish(sender, git, project.id, version.id, version.key), "conflicting object");
+            ExpectInvalid(() => broken.Publish(sender, git, project.id, version.id, version.key,null,true), "conflicting object");
             Require(File.ReadAllBytes(path).SequenceEqual(payload), "Publish overwrote a conflicting object.");
             Require(Unchanged(source, old), "Source fixture changed.");
-            Console.WriteLine("PASS same-length corruption: no completed copy, republish rejected, source digests unchanged.");
+            Console.WriteLine("PASS same-length corruption: no completed copy, manual verification rejected, source digests unchanged.");
         }
 
         public static int Main(string[] args) {

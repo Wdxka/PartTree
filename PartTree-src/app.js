@@ -91,7 +91,7 @@ async function wait(text,fn){
 function modal(title,body,actions=''){
  if($('dialog').open)closeModal();
  $('dialog').innerHTML=`<div class="dhead row between"><h2>${esc(title)}</h2>${btn('cancel','','close','icon-btn')}</div><div class="body">${body}</div><div class="error" role="alert" id="formerr"></div>${actions?'<div class="actions">'+actions+'</div>':''}`;
- $('dialog').showModal();$('dialog').querySelector('input[type=text],textarea')?.focus();
+ $('dialog').showModal();if(guide)markGuideDialog();$('dialog').querySelector('input[type=text],textarea')?.focus();
 }
 function closeModal(){
  if(!$('dialog').open)return;
@@ -261,7 +261,7 @@ function skin(s){
 }
 async function preferences(){skin(db.skin);await rpc('prefs',{tray:db.tray?'yes':'no',interval:db.interval})}
 function resetView(){page='tree';filter=focusFile=query='';bookmarkOnly=false;selected=proj()?work().head:'';lastTime=err=''}
-const sections={tree:'版本历史',file:'项目文件',meeting:'设计评审',check:'审核与发布',tasks:'任务大厅',nas:'NAS 共享',sw:'SW 保存保护',modules:'扩展模块',demo:'操作演练'};
+const sections={tree:'版本历史',file:'项目文件',meeting:'设计评审',check:'审核与发布',tasks:'任务大厅',nas:'NAS 共享',sw:'SW 保存保护',modules:'扩展模块'};
 function branchWorkStatus(p,b,lookup=new Map(p.commits.map(c=>[c.id,c]))){
  const pending=p.reviews.filter(r=>r.status==='待审核'&&lookup.get(r.ref)?.b===b.id).length;
  let head=lookup.get(b.head),autos=0;
@@ -301,14 +301,14 @@ function chromeUI(){
  const nav=['tree','file','meeting','check','tasks','sw','nas'];if(env.modules?.length)nav.push('modules');
  $('nav').innerHTML=nav.map(k=>`<button class="${page===k?'active':''}" data-act="${k}">${icon(k==='modules'?'box':k)}${sections[k]}${k==='tree'&&!p.demo?'<span class="badge work-count" hidden></span>':''}${k==='nas'?'<span class="badge" id="queueBadge" hidden></span>':''}${k==='check'&&n?'<span class="badge">'+n+'</span>':''}</button>`).join('');
  $('nav').insertAdjacentHTML('beforeend','<button id="remoteNav" data-act="remoteOpen"></button>');remoteBadge();
- document.querySelector('[data-act=demo]').innerHTML=icon('demo')+'操作演练';
- document.querySelector('[data-act=demo]').classList.toggle('active',page==='demo');
+ document.querySelector('[data-act=demo]').innerHTML=icon('demo')+(guide?'继续引导':'新手引导');
+ document.querySelector('[data-act=demo]').classList.toggle('active',!!guide);
  document.querySelector('[data-act=settings]').innerHTML=icon('settings')+'设置';
  queueStatus();swBadge();
  $('crumb').innerHTML=icon('file')+`<span class="muted ell">${esc(p.name)}</span>`+icon('right')+`<b>${sections[page]}</b>`;
  if(!p.demo)$('crumb').innerHTML+=btn('git','Git 版本库','tree','small');
  else if(canMigrate())$('crumb').innerHTML+=btn('migrate','复制旧版项目','copy','small');
- $('refresh').hidden=page==='demo'||page==='tasks'||page==='modules';$('refresh').innerHTML=icon('refresh')+(p.demo?'刷新':'检查变更');
+ $('refresh').hidden=page==='tasks'||page==='modules';$('refresh').innerHTML=icon('refresh')+(p.demo?'刷新':'检查变更');
  if(page==='nas'){
   $('crumb').innerHTML=icon('nas')+'<span>团队共享</span>'+icon('right')+'<b>NAS 共享</b>';
   $('refresh').innerHTML=icon('refresh')+'立即刷新'
@@ -326,11 +326,114 @@ function updateStatus(){
  $('last').onclick=()=>{if(err)modal('检查变更失败','<p>'+esc(err)+'</p>',btn('cancel','知道了'))};
 }
 const topBar=(sub,actions)=>`<div class="pagehead"><div class="grow"><h1>${sections[page]}</h1><p class="ell">${esc(sub)}</p></div><div class="row">${actions}</div></div>`;
+let guide=null;
+function guideIntro(){
+ const removed=projectRemoved('sample');
+ modal('新手引导 · 手持终端',`<p>用上壳开孔调整练习一次完整的设计变更。你会在平时使用的页面中完成操作。</p>
+ <div class="note">查看文件 → 从主线分支 → 提交与送审 → 审核合入 → 发布正式版</div>
+ <p class="hint">${removed?'开始时将从已移除列表恢复示例项目。':''}练习记录保存在本机示例项目中。文件变更使用示例数据，无需打开 SolidWorks，不会上传到 NAS。随时可以退出。</p>`,
+ btn('cancel','取消')+btn('guideStart',removed?'恢复示例并开始':'开始练习','demo','primary'))
+}
+async function beginGuide(){
+ const origin=proj()?.id;
+ let p=db.projects.find(x=>x.id==='sample');
+ if(p&&!p.demo)throw Error('示例项目编号被占用，无法开始。');
+ if(!p){p=sample();db.projects.push(p)}
+ if(projectRemoved(p.id))db.removedProjects=db.removedProjects.filter(x=>x!==p.id);
+ await activate(p.id);
+ startGuideRound(origin);
+ render()
+}
+function startGuideRound(origin,round=1){
+ guide={origin,round,seen:false,branches:new Set(proj().branches.map(b=>b.id)),releases:proj().releases.length};
+ resetView();selected=branch('main').head
+}
+function finishGuideRound(){
+ if(!guide||!proj()?.demo||guideState().cmd!=='guideExit')return false;
+ const {origin,round}=guide;
+ startGuideRound(origin,round+1);
+ return true
+}
+function markGuideTarget(root,target){
+ const old=root.querySelector('.guide-target');
+ if(old===target)return;
+ old?.classList.remove('guide-target');
+ target?.classList.add('guide-target')
+}
+function markGuideDialog(){
+ const dialog=$('dialog');
+ if(!guide||!dialog.open)return;
+ const selector={new:'newOK',commit:'sendCommit',approve:'approveOK',release:'releaseOK'}[guideState().cmd];
+ const button=selector&&dialog.querySelector('[data-act='+selector+']');
+ if(!button)return;
+ const field=dialog.querySelector('#title');
+ const check=dialog.querySelector('.release-checklist input[id^=releaseCheck]:not(:checked):not(:disabled)');
+ markGuideTarget(dialog,field&&!field.value.trim()?field:check?.closest('label')||button)
+}
+$('dialog').addEventListener('input',markGuideDialog);
+function markGuidePage(){
+ if(!guide)return;
+ const s=guideState();
+ let target=null;
+ if(s.cmd==='cadLinks')target=$('fileRows')?.querySelector('[data-act=cadLinks].primary');
+ if(s.cmd==='approve')target=Array.from($('page').querySelectorAll('[data-act=approve]')).find(el=>el.dataset.id===s.id);
+ if(s.cmd==='release'||s.cmd==='commit'||s.cmd==='new'&&current().id===branch('main').head||s.cmd==='apply'&&current().id===s.id)
+  target=$('page').querySelector('[data-act='+s.cmd+']');
+ markGuideTarget($('page'),target);
+ markGuideTarget($('nav'),['file','check'].includes(s.cmd)?$('nav').querySelector('[data-act='+s.cmd+']'):null)
+}
+function guideState(){
+ const p=proj(),main=branch('main').head,b=work();
+ const step=(i,title,hint,label,cmd,id)=>({i,title,hint,label,cmd,id});
+ if(!guide.seen)return page==='file'
+  ?step(1,'核对上壳的配套工程图','点击上壳.SLDPRT 行的「关联文件」，查看同名工程图。实际引用路径需在 SolidWorks 中确认。','查看关联文件','cadLinks')
+  :step(1,'查看项目文件','从主线 '+main+' 找到上壳.SLDPRT，核对它的编码和配套工程图。','查看文件','file');
+ if(guide.branches.has(b.id))return step(2,'从主线开始设计','以 '+main+' 为起点，输入练习分支名称。实际项目会先取出副本，首次上传才建分支。','从 '+main+' 新建','new');
+ const c=byId(b.head),r=p.reviews.find(x=>x.ref===c.id);
+ if(c.b!==b.id||r?.status==='已驳回')return step(3,'提交上壳修改',r?.reason?'按驳回理由修改后重新送审。'+r.reason:'填写修改说明，例如“上壳开孔加宽 0.5 mm”，然后选择「提交并申请合并」。','提交版本','commit');
+ if(!r)return step(3,'申请合并',c.id+' 已保存到练习分支。提交申请后由负责人审核。','申请合并','apply',c.id);
+ if(r.status==='待审核'&&r.base===main)return page==='check'
+  ?step(4,'以负责人身份审核','核对 '+c.id+' 的改动，确认后合入 '+main+'。合入不会自动发布。','审核 '+c.id,'approve',r.id)
+  :step(4,'查看合并申请',c.id+' 已送审。进入审核与发布，查看待审核记录。','查看审核','check');
+ if(r.status!=='已合入'||r.result!==main)return step(2,'主线已有新版本','从最新主线另开练习分支，保留之前的记录。','新建分支','new');
+ const release=p.releases.slice(guide.releases).find(x=>x.ref===main);
+ return release?step(5,'练习完成','已将 '+c.id+' 合入 '+main+' 并发布「'+release.name+'」。练习记录已留在示例项目。','完成练习','guideExit')
+ :step(5,'发布正式版',main+' 已合入。填写版本名称和用途，逐项核对示例发布清单。','发布正式版','release')
+}
+function drawGuide(){
+ const bar=$('guideBar');
+ if(!proj()?.demo||proj().id!=='sample')guide=null;
+ bar.hidden=!guide;
+ if(!guide){bar.replaceChildren();markGuideTarget($('page'),null);markGuideTarget($('nav'),null);return}
+ const s=guideState();
+ const advanced=s.i>guide.lastStep;
+ guide.lastStep=s.i;
+ const stages=['核图','分支','提交','审核','发布'];
+ requestAnimationFrame(markGuidePage);
+ bar.innerHTML=`<div class="guide-flow" aria-label="本机练习，第 ${s.i} 步，共 5 步">${stages.map((name,j)=>`<span class="${j+1===s.i?'current':j+1<s.i?'done':''} ${advanced&&j===s.i-2?'just-done':''}"><i>${j+1<s.i?'✓':j+1}</i>${name}</span>`).join('')}</div>
+ <div class="grow guide-caption"><b>${guide.round>1&&s.cmd==='file'?'✓ 上轮已完成 · ':''}${esc(s.title)}</b><small>${esc(s.hint)}</small></div>${btn('guideNext',s.label,'right','primary small')}${btn('guideExit',guide.origin&&guide.origin!==proj().id?'回原项目':'退出引导','','link small')}`
+}
+async function guideNext(){
+ if(!guide||!proj()?.demo||proj().id!=='sample')return;
+ const {cmd,id}=guideState();
+ if(cmd==='file')selected=branch('main').head;
+ if(cmd==='cadLinks'){
+  const i=codeFiles.findIndex(f=>f.p==='上壳.SLDPRT');
+  if(i<0)return toast('请等待文件清单加载完成。');
+  return action(cmd,i)
+ }
+ if(cmd==='new'||cmd==='apply'){
+  resetView();selected=cmd==='new'?branch('main').head:id;render()
+ }
+ await action(cmd,id);
+ if(cmd==='new'&&$('title'))$('title').placeholder='上壳开孔练习 '+proj().branches.length;
+ if(cmd==='commit'&&$('title'))$('title').placeholder='例如：上壳开孔加宽 0.5 mm'
+}
 function render(){
  const v=++versionOfView;
- chromeUI();armWorkCheck();drawWorkChanges();
+ drawGuide();chromeUI();armWorkCheck();drawWorkChanges();
  if(!proj())return emptyWorkspace();
- const embedded=['tasks','demo'].includes(page);
+ const embedded=page==='tasks';
  $('page').classList.toggle('embedded',embedded);
  if(embedded){
   const f=document.createElement('iframe');f.title=sections[page];$('page').replaceChildren(f);
@@ -499,7 +602,7 @@ function details(){
  const c=current(),p=proj(),b=branch(c.b),r=p.reviews.find(r=>r.ref===c.id),pub=p.releases.find(r=>r.ref===c.id);
  const relation=b.tracking?workRelation(p,c):null;
  const mergeable=relation&&!relation.included;
- const foot=(p.demo?btn('demo','操作演练','demo'):btn('copy','取出副本','copy'))+
+ const foot=(p.demo?(r&&r.status!=='待审核'?'':btn('file','项目文件','file')):btn('copy','取出副本','copy'))+
  (mergeable?btn('workMerge','合并到新副本','merge','primary',c.id):b.tracking?btn('new','创建工作副本','tree','primary'):c.b==='main'?btn('check','审核与发布','tag','primary'):r?.status==='待审核'?btn('check','查看审核','check','primary'):!r&&!c.auto?btn('apply','申请合并','merge','primary'):btn('file','版本文件','file','primary'));
  $('detail').innerHTML=`<div class="dhead row between"><h3 class="mono">${esc(c.id)}</h3><button class="icon-btn marker ${p.bookmarks?.includes(c.id)?'marked':''}" data-act="toggleBookmark" aria-pressed="${!!p.bookmarks?.includes(c.id)}" title="${p.bookmarks?.includes(c.id)?'取消关键节点':'标为关键节点'}">${icon('tag')}关键节点</button>${btn('meetingOpen','版本对比','meeting','link small',c.id)}</div><div class="scroll padded">
  <div class="row wrap">${tag(b.name,'','tree')}${b.tracking?tag('只读','gray'):''}${r?tag(r.status,r.status==='已合入'?'good':'amber'):''}${pub?tag(pub.name,'good','tag'):''}</div>
@@ -550,11 +653,11 @@ async function filesPage(v,keep=false){
    visible++;if(f.op!=='移除')bytes+=f.size;
    if(f.op)return `<tr class="work-file"><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${esc(f.code||'—')}</td><td colspan="2">${tag('待上传 · '+f.op,f.op==='新增'?'good':'amber')}</td><td>${f.op==='移除'?'—':size(f.size)}</td><td>${btn('workDetails','查看变更','up','link small')}</td></tr>`;
    const related=matchProject(f),decision=p.sharedDecisions?.[f.id||f.p],peers=cadPeers(codeFiles,f,stems);
-   return `<tr><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${btn('code',f.code||'设置编码','','link',i)}</td><td>${related.length?btn('sharedImpact',decision?.mode==='clone'?'待另存为新件':related.length+' 个关联项目','clock','small amber',i):tag('本项目','gray')}</td><td>${peers.length?btn('cadLinks',peers.length+' 个关联文件','merge','small',i):tag('未发现','gray')}</td><td style="white-space:nowrap">${size(f.size)}</td><td><div class="row wrap file-actions">${!p.demo&&previewEnabled()&&swPreviewable(f.p)?btn('previewFile','预览','eye','small',i):''}${btn('focus','文件历史','tree','small',i)}</div></td></tr>`
+   return `<tr><td><div class="fileline">${fileIcon(f.p)}<span>${esc(f.p)}</span></div></td><td>${btn('code',f.code||'设置编码','','link',i)}</td><td>${related.length?btn('sharedImpact',decision?.mode==='clone'?'待另存为新件':related.length+' 个关联项目','clock','small amber',i):tag('本项目','gray')}</td><td>${peers.length?btn('cadLinks',peers.length+' 个关联文件','merge',guide&&!guide.seen&&f.p==='上壳.SLDPRT'?'small primary':'small',i):tag('未发现','gray')}</td><td style="white-space:nowrap">${size(f.size)}</td><td><div class="row wrap file-actions">${!p.demo&&previewEnabled()&&swPreviewable(f.p)?btn('previewFile','预览','eye','small',i):''}${btn('focus','文件历史','tree','small',i)}</div></td></tr>`
   }).join('')}</tbody></table>`;
   $('fileCounter').textContent=`${visible} / ${codeFiles.length} 项 · ${size(bytes)}${changes.length?' · 工作目录':''}`;
   if(!visible)$('fileRows').innerHTML=empty('没有符合条件的文件')+'<div class="empty">'+btn('clearFiles','清除筛选','close')+'</div>';
-  $('fileRows').scrollTop=0;
+  $('fileRows').scrollTop=0;if(guide)markGuidePage();
  };
  $('fileRows').addEventListener('workChanges',()=>{
   if(v!==versionOfView)return;
@@ -735,7 +838,7 @@ async function beginCommit(){
   const target=$('uploadTarget');
   target.onchange=()=>{
    const remote=target.value==='nas';
-   $('uploadNotice').textContent=remote?'将完整项目文件、相对路径、署名和说明共享到 '+env.nas+'。有该目录读取权限的成员均可取用。':'仅写入本机版本库。'+(env.nas?'可切换到 NAS 共享目录。':'如需团队共享，请先在「NAS 共享」设置地址。');
+   $('uploadNotice').textContent=remote?'比对 JSON 清单，只传新增或内容改变的文件。完整版本、相对路径、署名和说明将共享到 '+env.nas+'。有该目录读取权限的成员均可取用。':'仅写入本机版本库。'+(env.nas?'可切换到 NAS 共享目录。':'如需团队共享，请先在「NAS 共享」设置地址。');
    $('dialog').querySelector('[data-act=onlyCommit]').textContent=remote?'上传到 NAS':'上传到本机库';
    $('dialog').querySelector('[data-act=sendCommit]').textContent=remote?'上传到 NAS 并送审':'上传到本机库并送审'
   };
@@ -797,10 +900,14 @@ async function commitOK(apply){
  }
  const remote=destination==='nas';
  const upload=p.demo?null:{...refOf(c),token:b.token,destination,address:draft.address,generation:draft.generation};
- await wait(remote?'正在上传并校验 NAS 版本…':'正在校验并写入本机版本库…',progress=>persist({upload,localOnly:!apply,progress}));
+ let delta='';
+ await wait(remote?'正在准备 NAS 增量上传…':'正在校验并写入本机版本库…',progress=>persist({upload,localOnly:!apply,progress:update=>{
+  if(update.unit==='nasDelta')delta=' · '+deltaLabel(update);
+  progress(update)
+ }}));
  workChanges.delete(oldKey);if(remote)nasView.last='';
  draft=null;closeModal();resetView();render();
- toast((p.demo?'已保存 ':remote?'已上传至 NAS 和本机库 ':'已上传至本机库 ')+c.id+(apply?'，已提交审核':''))
+ toast((p.demo?'已保存 ':remote?'已上传至 NAS 和本机库 ':'已上传至本机库 ')+c.id+(apply?'，已提交审核':'')+delta)
 }
 async function newBranch(){
  const name=required(),p=proj(),c=current();
@@ -869,23 +976,27 @@ function setSkinFields(s){
 }
 function formSkin(){return {format:'PartTree.Skin.1',mode:$('mode').value,accent:$('accent').value,background:$('background').value,font:+$('font').value,density:$('density').value}}
 function usageFlow(start){
- const sections=['接入项目','接收更新','审核发布','全图'];
- const boxes=[[24,160,1232,634],[24,802,1232,676],[24,1486,1232,652],[0,0,1280,2196]];
+ const sections=['接入项目','接收更新','上传变更','审核发布','全图'];
+ const boxes=[0,1,2,3].map(i=>[16,144+i*648,1248,632]).concat([[0,0,1280,2784]]);
  const alt=[
-  '本机项目可直接导入。新项目点连接远端仓库，已有项目点远端仓库。选择共享项目或普通 CAD 文件夹，核对后再拉取。',
+  '本机项目可直接导入。空工作区点中央的连接远端仓库，已有项目点远端仓库。选择共享项目或普通 CAD 文件夹，核对后再拉取。',
   '默认每 30 秒检查一次。可在远端仓库跟随选定路线，也可在 NAS 共享收取分支。遇到新的分叉时暂停自动拉取，请核对路线。',
-  '保存或添加项目文件后仅提示待上传。首次上传成功后建立分支。在新副本合并双方修改，核对引用，上传并申请合并。负责人审核后合入主线。驳回生成待办。正式版单独发布后可导出交付包。'
+  '保存或添加项目文件后仅提示待上传。选择本机库或 NAS，首次上传成功后建立分支。NAS 默认比对 JSON 清单，仅传新增或内容变化的文件。',
+  '申请合并后由负责人审核。冲突时人工整理并重新送审，驳回生成待办。合入主线后单独发布正式版，可导出交付包。'
  ];
  modal('使用流程图 · PartTree '+env.appVersion,
   '<div id="usageMap"><div class="row wrap guide-tabs">'+sections.map((name,i)=>btn('flowStep',name,'','small',i)).join('')+
   '<div class="grow"></div>'+btn('flowZoom','放大','search','small')+'</div><div id="flowScroll"><img id="flowImage" alt=""></div></div>');
  const map=$('usageMap'),image=$('flowImage');
- const source=new TextDecoder().decode(Uint8Array.from(atob(resource.workflow),ch=>ch.charCodeAt(0)));
+ let source=new TextDecoder().decode(Uint8Array.from(atob(resource.workflow),ch=>ch.charCodeAt(0)));
+ if(document.documentElement.classList.contains('dark')){
+  source=source.replace('</style>',':root{--bg:#101925;--paper:#192536;--ink:#f0f5fc;--muted:#c2d1e4;--line:#3c516c;--soft:#202f42;--blue:#99c7ff;--sky:#203b5b;--green:#79e4c8;--mint:#143e3d;--amber:#ffc683;--sand:#423426;--arrow:#96aecb}</style>')
+ }
  map.selectStep=i=>{
   if(!boxes[i])return;
   const box=boxes[i];map.dataset.step=i;
   for(const b of map.querySelectorAll('[data-act=flowStep]'))b.setAttribute('aria-pressed',String(+b.dataset.id===i));
-  const sheet=source.replace('width="1280" height="2196" viewBox="0 0 1280 2196"',`width="${box[2]}" height="${box[3]}" viewBox="${box.join(' ')}"`);
+  const sheet=source.replace('width="1280" height="2784" viewBox="0 0 1280 2784"',`width="${box[2]}" height="${box[3]}" viewBox="${box.join(' ')}"`);
   image.alt=alt[i]||alt.join(' ');image.style.aspectRatio=box[2]+'/'+box[3];
   image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(sheet);$('flowScroll').scrollTo(0,0)
  };
@@ -903,7 +1014,15 @@ async function action(a,id){
  if(a.startsWith('remote'))return remoteAction(a,id);
  if(a.startsWith('preview'))return previewAction(a,id);
  switch(a){
- case 'usageFlow':return usageFlow(!proj()||proj().demo?0:page==='check'||page==='meeting'?2:proj().remote||page==='nas'?1:0);
+ case 'demo':return guide?guideNext():guideIntro();
+ case 'guideStart':return beginGuide();
+ case 'guideNext':return guideNext();
+ case 'guideExit':{
+  const origin=guide?.origin;guide=null;
+  if(origin&&origin!==proj()?.id&&listedProjects().some(x=>x.id===origin))return activate(origin);
+  render();return
+ }
+ case 'usageFlow':return usageFlow(!proj()||proj().demo?0:page==='check'||page==='meeting'?3:page==='file'?2:proj().remote||page==='nas'?1:0);
  case 'flowStep':return $('usageMap')?.selectStep(+id);
  case 'flowZoom':{
   const zoomed=$('flowScroll').classList.toggle('zoomed');
@@ -984,7 +1103,7 @@ async function action(a,id){
  case 'workDetails':return showWorkChanges();
  case 'commit':closeModal();await beginCommit();break;
  case 'sendCommit':case 'onlyCommit':await commitOK(a==='sendCommit');break;
- case 'node':selected=id;graph();break;
+ case 'node':selected=id;graph();if(guide)markGuidePage();break;
  case 'bookmarks':bookmarkOnly=!bookmarkOnly;graph();{const button=document.querySelector('[data-act=bookmarks]');if(button)button.innerHTML=icon('tag')+(bookmarkOnly?'显示全部':'关键节点')}break;
  case 'toggleBookmark':{p.bookmarks??=[];if(p.bookmarks.includes(c.id))p.bookmarks=p.bookmarks.filter(x=>x!==c.id);else p.bookmarks.push(c.id);await persist();render();toast(p.bookmarks.includes(c.id)?'已标记为关键节点':'已取消关键节点');break}
  case 'focus':bookmarkOnly=false;focusFile=codeFiles[id].p;filter=query='';page='tree';render();break;
@@ -1021,6 +1140,7 @@ async function action(a,id){
  }
  case 'cadLinks':{
   const f=codeFiles[id],peers=cadPeers(codeFiles,f);
+  if(guide&&!guide.seen&&p.demo&&f.p==='上壳.SLDPRT'){guide.seen=true;drawGuide()}
   modal('关联 CAD 文件核对',`<b>${esc(f.p)}</b><p class="hint">以下文件与当前文件使用相同名称主体，可能是配套的模型、工程图或交换文件。请在 SolidWorks 中确认实际引用路径。</p><div class="stack">${peers.map(x=>`<div class="option"><div class="grow"><b>${esc(x.p)}</b><small>${esc(cadLabel(x.p))}</small></div>${fileIcon(x.p)}</div>`).join('')}</div><div class="note">PartTree 保留文件名和引用关系，不会自动改写 SolidWorks 外部引用。</div>`,btn('cancel','完成','','primary'));
   break;
  }

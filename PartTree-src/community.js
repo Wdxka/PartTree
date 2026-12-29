@@ -8,6 +8,7 @@ function accountLabel(){
  $('accountBtn').title='@'+env.user+' · 查看账号或退出登录'
 }
 function loginPage(name='',problem=''){
+ guide=null;$('guideBar').hidden=true;$('guideBar').replaceChildren();
  clearInterval(syncTimer);clearInterval(loginTimer);loginCancelling=false;
  document.body.classList.add('locked');closeModal();
  swView=null;swBusy=false;
@@ -15,7 +16,7 @@ function loginPage(name='',problem=''){
  db=env=null;saved=query=filter=focusFile=selected=lastTime=err=reportKey=actionId='';versionOfView++;
  resetWorkChecks();codeFiles=[];draft=picking=resolutionDraft=incoming=null;gitCache.clear();
  Object.assign(meetingState,{project:'',left:'',right:'',q:'',op:'',kind:'',rows:[],ready:false});
- Object.assign(nasView,{progress:null,queue:emptyQueue(),queueError:'',checking:false,sending:'',generation:-1,loading:false,last:'',error:'',rows:[],rejected:0,query:'',draft:null,request:nasView.request+1});
+ Object.assign(nasView,{expanded:new Set(),progress:null,queue:emptyQueue(),queueError:'',checking:false,sending:'',generation:-1,loading:false,last:'',error:'',rows:[],rejected:0,query:'',draft:null,request:nasView.request+1});
  for(const id of ['transferShelf','page','dialog','switcher','crumb','last','avatar','user','nav','toast'])$(id).replaceChildren();
  $('toast').hidden=true;
  $('gate').innerHTML=`<div class="loginPanel"><div class="blueprint">

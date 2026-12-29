@@ -195,7 +195,9 @@ async function finishRelease(){
   return {p:f.p,id:x.id,code:x.code||''}
  });
  p.releases.push({name,stage,ref:c.id,time:now(),publishedBy:p.demo?ownerOf(p):env.user,checklist,skipped,codes});
- await persist();closeModal();render();toast('已发布 '+name+' · '+c.id)
+ await persist();closeModal();
+ const completed=finishGuideRound();
+ render();toast(completed?'✓ 练习完成 · 已发布 '+name+'，新手任务已重置':'已发布 '+name+' · '+c.id)
 }
 function releaseRow(r){
  const p=proj(),i=p.releases.indexOf(r);

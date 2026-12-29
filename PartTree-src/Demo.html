@@ -60,8 +60,8 @@
       <rect width="32" height="32" rx="8" fill="var(--brand)"/>
       <path d="m16 6 10 5-10 5-10-5zM6 16l10 5 10-5M6 21l10 5 10-5" stroke="var(--on)" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
     </svg>
-    <h2>PartTree <span>/</span> 手持终端</h2>
-    <label class="demo-option"><input id="rr-show-files" type="checkbox" checked> 文件树</label>
+    <h2>手持终端</h2><small>示例项目</small>
+    <label class="demo-option" style="margin-left:auto"><input id="rr-show-files" type="checkbox" checked> 文件树</label>
     <button id="rr-theme" type="button" aria-expanded="false" aria-controls="rr-look">外观设置</button>
   </header>
   <section id="rr-look" aria-label="自定义皮肤" hidden>
@@ -110,11 +110,11 @@
     </section>
     <section class="rr-model" aria-label="三维预览">
       <div class="rr-id"><h3 id="rr-partname"></h3><small id="rr-code"></small></div>
-      <div id="rr-binding" class="rr-flex">
+      <details id="rr-properties"><summary>文件信息与编码</summary><div id="rr-binding" class="rr-flex">
         <span id="rr-filename"></span><span id="rr-immutable"></span>
         <label class="rr-flex">自定义编码<input id="rr-editcode" type="text" maxlength="32"></label><button id="rr-confirmcode">确认</button>
       </div>
-      <div id="rr-codehint" role="status"></div>
+      <div id="rr-codehint" role="status"></div></details>
       <div class="rr-stage">
         <svg id="rr-scene" role="img" aria-label="手持终端壳体的可旋转三维示意"></svg>
         <small id="rr-caption"></small>
@@ -122,7 +122,7 @@
       <div class="rr-tools" aria-label="模型显示方式" role="group">
         <button data-show="0">模型</button><button data-show="1">剖面</button><button data-show="2">测量</button><button data-show="3">爆炸图</button><button data-show="4">版本对比</button>
       </div>
-      <div class="rr-orbit"><label for="rr-turn">旋转</label><input id="rr-turn" type="range" min="-180" max="180" value="28"><output id="rr-deg" for="rr-turn"></output></div>
+      <div class="rr-orbit"><label for="rr-turn">旋转</label><input id="rr-turn" type="range" min="-180" max="180" value="28"><output id="rr-deg" for="rr-turn"></output><button id="rr-reset-angle">复位</button></div>
     </section>
     <section class="rr-view" hidden>
       <div class="rr-title"><h3 id="rr-title"></h3><span id="rr-role"></span></div>
@@ -154,7 +154,7 @@
 #release-room h2{font-size:16px;font-weight:600}
 #release-room h3{font-size:14px;font-weight:600}
 #release-room header,#release-room footer,#release-room .rr-title,#release-room .rr-actions,#release-room h4{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
-#release-room header{padding:15px 78px 15px var(--pad)}
+#release-room header{padding:15px var(--pad)}
 #release-room header h2 span{color:var(--dim);padding:0 3px;font-weight:400}
 #release-room small,#release-room #rr-message{font-size:12px;color:var(--dim)}
 #release-room .rr-strip{display:grid;grid-template-columns:repeat(3,1fr);background:var(--soft);padding:13px 0;border-block:1px solid var(--line)}
@@ -208,7 +208,7 @@
 #release-room #rr-impact{background:var(--soft);padding:12px var(--pad);border-top:1px solid var(--line);font-size:13px}
 #release-room #rr-impact div{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px}
 #release-room #rr-impact button{font-size:12px}
-#release-room #rr-theme{margin-left:auto;color:var(--ink);padding:5px 11px}
+#release-room #rr-theme{margin-left:0;color:var(--ink);padding:5px 11px}
 #release-room #rr-theme[aria-expanded=true]{border-color:var(--brand);background:var(--soft)}
 #release-room .rr-flex{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 #release-room .rr-between{justify-content:space-between}
@@ -267,6 +267,25 @@
   #release-room .rr-strip strong{font-size:12px}
   #release-room #rr-tree button{font-size:12px}
 }
+#release-room .rr-strip{padding:10px 0}
+#release-room #rr-properties summary{font-size:12px;color:var(--readable-accent);padding-top:5px}
+#release-room #rr-tree button span{background:var(--soft);padding:2px 6px;border-radius:5px;font-size:12px}
+#release-room .rr-stage{border:1px solid var(--line);overflow:hidden}
+#release-room #rr-reset-angle{padding:4px 10px;font-size:12px}
+#release-room #rr-turn{min-width:50px}
+#release-room #rr-history p{margin:0 0 10px;line-height:1.7}
+#release-room #rr-history button{color:var(--readable-accent);background:var(--soft)}
+@container(min-width:760px){
+  #release-room .rr-strip div{display:flex;align-items:center;gap:14px}
+  #release-room .rr-work{grid-template-columns:clamp(250px,26%,330px) minmax(0,1fr)}
+  #release-room .rr-model{display:grid;grid-template-columns:1fr auto;align-items:center}
+  #release-room .rr-model>*{grid-column:1/-1}
+  #release-room .rr-model .rr-id{grid-column:1;justify-content:flex-start}
+  #release-room #rr-properties:not([open]){grid-column:2}
+  #release-room #rr-properties summary{padding:4px 0}
+  #release-room #rr-scene{height:clamp(246px,39vh,460px)}
+  #release-room .rr-tools{justify-content:center}
+}
 @media(pointer:coarse){
   #release-room :is(button,label,summary){min-height:44px}
   #release-room textarea,#release-room input[type=text]{font-size:16px}
@@ -302,8 +321,9 @@
     style.setProperty('--brand',p.accent)
     style.setProperty('--on',contrast(p.accent))
     style.setProperty('--readable-accent','color-mix(in srgb,var(--ink) 66%,var(--brand))')
-    style.setProperty('--scene-bg',p.background)
-    style.setProperty('--scene-fg',contrast(p.background))
+    const adaptive=p.background===palettes[0].background&&p.mode!=='light'
+    style.setProperty('--scene-bg',adaptive?'light-dark(#e5edf7,#101a28)':p.background)
+    style.setProperty('--scene-fg',adaptive?'var(--dim)':contrast(p.background))
     style.setProperty('--rowspace',({compact:5,standard:8,relaxed:12})[p.density]+'px')
     style.fontSize=p.font+'px'
     if(syncControls)for(const [field,id] of Object.entries(fields))by(id).value=String(p[field])
@@ -377,6 +397,8 @@
   function update(){render()}
   function render(){
     const {step,file,changed}=s
+    const properties=by('properties')
+    if(properties.dataset.file!==String(file)){properties.open=false;properties.dataset.file=String(file)}
     const w=dims()
     const v=changed?'04':'03'
     by('personal').textContent='接口 · s'+v
@@ -393,6 +415,10 @@
       if(step===0&&i===1)tag.style.color='var(--amber)'
       if(step>=2)tag.style.color='var(--mint)'
     })
+    if(file!==1){
+      make('p',history,['检查装配关系，或选择上壳演练修改接口孔宽。','','下壳卡槽与上壳卡扣配合，请在总装中检查间隙。','工程图引用上壳，修改孔宽后需复核尺寸标注。'][file])
+      addButton(history,file===0?'查看上壳与小版本':'查看关联上壳',()=>{s.file=1;s.show=0;update()})
+    }else{
     const list=make('details',history)
     list.open=s.expanded
     make('summary',list,'我的上壳 · '+(changed?4:3)+' 个小版本')
@@ -412,6 +438,7 @@
       edit.hidden=changed
     }else{
       make('small',history,'本次送审锁定 s'+v+'，后续保存不改动送审内容。')
+    }
     }
     room.querySelector('.rr-side').hidden=!visual.files
     room.querySelector('.rr-work').style.gridTemplateColumns=visual.files?'':'1fr'
@@ -683,6 +710,7 @@
     }
   }
   const turn=by('turn'),scene=by('scene')
+  by('reset-angle').onclick=()=>{s.angle=28;draw()}
   turn.oninput=()=>{s.angle=Number(turn.value);draw()}
   let drag=null
   scene.onpointerdown=e=>{drag=[e.clientX,s.angle];scene.setPointerCapture(e.pointerId)}
@@ -702,7 +730,7 @@
     const zoff=exploded?30:0
     const W=scene.clientWidth||400,H=scene.clientHeight||250
     scene.setAttribute('viewBox','0 0 '+W+' '+H)
-    const scale=Math.min((W-34)/184,(H-15)/(exploded?162:119))
+    const scale=Math.min((W-34)/184,(H-15)/(exploded?146:119))
     const midZ=s.file===1?14:s.file===2?4:10
     const P=([x,y,z])=>[W/2+scale*(x*c-y*q),H/2+scale*(.54*(x*q+y*c)-(z-midZ)*.842)]
     let buf=''

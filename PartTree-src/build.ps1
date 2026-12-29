@@ -71,7 +71,7 @@ try {
     $opts += "/resource:$sdk\lib\net462\$dll,$dll"
   }
   $opts += "/resource:$sdk\runtimes\win-x64\native\WebView2Loader.dll,WebView2Loader.dll"
-  foreach ($name in 'index.html','app.js','transfers.js','projects.js','remotes.js','community.js','nas.js','engineering.js','solidworks.js','checks.js','ui.css','Tasks.html','Demo.html','Workflow.svg') { $opts += "/resource:$name,$name" }
+  foreach ($name in 'index.html','app.js','transfers.js','projects.js','remotes.js','community.js','nas.js','engineering.js','solidworks.js','checks.js','ui.css','Tasks.html','Workflow.svg') { $opts += "/resource:$name,$name" }
   foreach ($name in 'LICENSE.txt','NOTICE.txt') { $opts += "/resource:$sdk\$name,$name" }
   $opts += '/define:SW_PREVIEW', 'mods\sw-preview\PreviewService.cs', 'mods\sw-preview\PreviewWorker.cs'
   foreach ($name in 'manifest.json','index.html','bridge.js') { $opts += "/resource:mods\sw-preview\$name,sw-preview.$name" }

@@ -358,7 +358,7 @@ dialog:has(#usageMap) .body{padding:0;overflow:hidden}
 #usageMap{display:flex;flex-direction:column;min-height:0;flex:1}
 .guide-tabs{padding:12px 20px;flex:none}
 .guide-tabs [aria-pressed=true]{color:var(--blue);background:var(--pale);border-color:var(--blue);font-weight:600}
-#flowScroll{overflow:auto;background:#f0f5fb;padding:8px;max-height:calc(94vh - 138px)}
+#flowScroll{overflow:auto;background:var(--bg);padding:8px;max-height:calc(94vh - 138px)}
 #flowImage{width:100%;display:block}
 #flowScroll.zoomed #flowImage{width:145%;min-width:1240px}
 
@@ -403,3 +403,39 @@ dialog:has(.fetch-trail) .remote-panel,dialog:has(.fetch-trail) .remote-diff{gap
 .upload-plan input,.upload-plan select{width:100%}
 dialog:has(#uploadTarget){width:min(690px,95vw)}
 #commitPreview .preview-files{max-height:min(25vh,210px)}
+#guideBar:not([hidden]){display:flex;align-items:center;gap:14px;padding:12px 24px;background:var(--pale);border-bottom:1px solid var(--line);flex-wrap:wrap}
+#guideBar .grow{min-width:220px;flex:1}
+#guideBar small{display:block;margin-top:4px;line-height:1.5;overflow-wrap:anywhere}
+.guide-flow{display:flex;gap:14px;font-size:12px;color:var(--muted)}
+.guide-flow span{display:grid;justify-items:center;gap:4px;position:relative}
+.guide-flow span+span:before{content:"";position:absolute;top:11px;right:100%;width:14px;height:2px;background:var(--line)}
+.guide-flow i{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--paper);border:1px solid var(--line);font-style:normal;font-weight:600}
+.guide-flow .current,.guide-flow .done{color:var(--ink);font-weight:600}
+.guide-flow .current i,.guide-flow .done i{color:var(--on);background:var(--blue);border-color:var(--blue)}
+.guide-flow span:is(.current,.done):before{background:var(--blue);transform-origin:left}
+.guide-target{outline:2px solid var(--blue);outline-offset:2px}
+#nav .guide-target{outline-color:#8bc7ff}
+#dialog label.guide-target{border-radius:3px;background:var(--pale)}
+@media(prefers-reduced-motion:no-preference){
+ .guide-caption{animation:guide-enter .34s ease-out}
+ .guide-flow .just-done i{animation:guide-done .48s ease-out}
+ .guide-flow .current:before{animation:guide-link .4s ease-out}
+ .guide-flow .current i,.guide-target{animation:guide-halo 1.45s ease-out 3}
+ #guideBar [data-act=guideNext] .icon{animation:guide-nudge 1.2s ease-in-out 3}
+}
+@keyframes guide-enter{from{opacity:.4;transform:translateY(5px)}}
+@keyframes guide-done{0%{transform:scale(.7)}55%{transform:scale(1.22)}}
+@keyframes guide-link{from{transform:scaleX(0)}}
+@keyframes guide-halo{0%{box-shadow:0 0 0 2px color-mix(in srgb,var(--blue) 36%,transparent)}85%,100%{box-shadow:0 0 0 10px transparent}}
+@keyframes guide-nudge{50%{transform:translateX(3px)}}
+@media(max-width:1100px){#guideBar:not([hidden]){padding:10px 14px;gap:10px}.guide-flow{gap:7px}.guide-flow span+span:before{width:7px}}
+#nasRows .nas-toggle{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;padding:3px 5px 3px 0;margin-left:-4px;border:0;background:transparent;color:var(--ink);text-align:left;white-space:normal}
+#nasRows .nas-toggle:is(:hover,:focus-visible){background:var(--pale)}
+#nasRows .nas-toggle span{font-size:12px;color:var(--blue);background:var(--pale);padding:2px 7px;border-radius:6px;white-space:nowrap}
+#nasRows .nas-toggle .icon{color:var(--blue);width:18px;height:18px}
+#nasRows .nas-toggle[aria-expanded=true] .icon{transform:rotate(90deg)}
+#nasRows .nas-version{display:flex;align-items:baseline;gap:7px;margin:4px 0;overflow-wrap:anywhere}
+#nasRows .nas-version>:first-child{flex:none}
+#nasRows .nas-older{background:var(--sub)}
+#nasRows .nas-older td:first-child{padding-left:37px;box-shadow:inset 3px 0 var(--line)}
+#nasRows .nas-older .nas-version{margin-top:0}

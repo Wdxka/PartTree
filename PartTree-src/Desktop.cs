@@ -256,8 +256,7 @@ namespace PartTree {
                     .Replace("/*app*/",Program.Text("community.js")+"\n"+Program.Text("transfers.js")+"\n"+Program.Text("app.js")+"\n"+Program.Text("projects.js")+"\n"+Program.Text("remotes.js")+"\n"+Program.Text("nas.js")+"\n"+Program.Text("engineering.js")+"\n"+Program.Text("solidworks.js"))
                     .Replace("/*testing*/",Program.Testing ? Program.Text("checks.js") : "")
                     .Replace("__WORKFLOW__",Convert.ToBase64String(Program.Resource("Workflow.svg")))
-                    .Replace("__TASKS__",Convert.ToBase64String(Program.Resource("Tasks.html")))
-                    .Replace("__DEMO__",Convert.ToBase64String(Program.Resource("Demo.html")));
+                    .Replace("__TASKS__",Convert.ToBase64String(Program.Resource("Tasks.html")));
                 c.NavigateToString(html);
             } catch(Exception ex) { Fail(ex); }
         }
@@ -531,7 +530,7 @@ namespace PartTree {
                         if(Str(msg,"enabled")!="no")throw new IOException("已停用自动共享，请手动上传变更。");
                         return await Task.Run(()=>outbox.RemoveLegacyRule(project));
                     }
-                    if(cmd=="nasEnqueue")return await Task.Run(()=>outbox.Enqueue(active.Root,project,version,key,Str(msg,"oid")));
+                    if(cmd=="nasEnqueue")return await Task.Run(()=>outbox.Enqueue(active.Root,project,version,key,Str(msg,"oid"),Str(msg,"verifyAll")=="yes"));
                     if(cmd=="nasCancel")return await Task.Run(()=>outbox.Remove(item));
                     return await Task.Run(()=>outbox.Snapshot());
                 } finally {queueBusy=false;}

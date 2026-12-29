@@ -185,7 +185,7 @@ async function updateProjectList(p,restore){
 }
 
 function emptyWorkspace(){
- $('nav').innerHTML='<button id="remoteNav" data-act="remoteConnect">'+icon('cloud')+'连接远端仓库</button>';
+ $('nav').replaceChildren();
  $('switcher').innerHTML=`<button data-act="switch">${icon('box')}<span class="grow">切换项目</span>${icon('down')}</button>`;
  $('crumb').textContent='项目工作区';
  $('last').textContent='';$('last').onclick=null;$('last').title='';
@@ -193,6 +193,6 @@ function emptyWorkspace(){
  $('page').innerHTML=`<div class="empty-workspace">
   <div class="empty-symbol">${icon('file')}</div><h1>项目列表为空</h1>
   <p class="hint">连接 NAS 共享项目或普通 CAD 文件夹，也可以导入本机工程。</p>
-  <div class="row wrap">${btn('remoteConnect','连接远端仓库','cloud','primary')}${btn('import','导入本地项目','file')}${binButton()}</div>
+  <div class="row wrap">${btn('remoteConnect','连接远端仓库','cloud','primary')}${btn('import','导入本地项目','file')}${btn('demo','新手引导','demo')}${binButton()}</div>
   ${previewEnabled()?btn('previewLocal','预览本机 SW 文件','eye','link'):''}</div>`
 }

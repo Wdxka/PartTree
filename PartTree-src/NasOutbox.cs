@@ -10,6 +10,7 @@ namespace PartTree {
         public sealed class Item {
             public string id,project,name,version,oid,key,root,title,error,added;
             public int attempts;
+            public bool verifyAll;
         }
         public sealed class Rule {
             public string project {get;set;}
@@ -68,13 +69,15 @@ namespace PartTree {
                 return d;
             }
         }
-        public Data Enqueue(string root,string project,string version,string key,string oid){
+        public Data Enqueue(string root,string project,string version,string key,string oid,bool verifyAll=false){
             lock(gate){
                 var s=State();var p=Project(s,project);
                 var c=p.commits.SingleOrDefault(x=>x.id==version);
                 if(c==null||c.key!=key||s.git[project][version]!=oid)throw Invalid();
                 var d=Read();
-                Add(d,p,c,NasSettings.Normalize(root),oid);
+                var target=NasSettings.Normalize(root);
+                Add(d,p,c,target,oid);
+                if(verifyAll)d.items.First(x=>Same(target,x.root)&&x.project==p.id&&x.version==c.id&&x.oid==oid).verifyAll=true;
                 Save(d);
                 return d;
             }
@@ -94,7 +97,7 @@ namespace PartTree {
                 if(!p.commits.Any(c=>c.id==item.version&&c.key==item.key)||s.git[item.project][item.version]!=item.oid)throw Invalid();
             }
             try {
-                target.Publish(store,git,item.project,item.version,item.key,progress);
+                target.Publish(store,git,item.project,item.version,item.key,progress,item.verifyAll);
             } catch(Exception ex) {
                 lock(gate){
                     var d=Read();
